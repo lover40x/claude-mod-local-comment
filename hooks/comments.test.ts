@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { promptFor, take } from './comments'
-import { claim, colorFor, detailFor, type Me, moveTo, owns, release, statusFor, takeNew } from './register'
+import { claim, colorFor, detailFor, type Me, moveTo, owns, release, statusFor, takeNew, versionFor } from './register'
 
 const line = (comment: string) =>
   JSON.stringify({ at: 't', path: '/dashboard', selector: 'main > h1', text: 'Overview', comment }) + '\n'
@@ -132,9 +132,10 @@ test('only the receiving session sends, and a folder it leaves goes to the newes
   expect(await tick($, b, '/repo', lines(3))).toEqual(['c2'])
 })
 
-test('the status is a dot and the short name with the version, green here and red elsewhere', () => {
-  expect(statusFor(true, '0.3.3')).toBe('🟢 Comment-mod v0.3.3')
-  expect(statusFor(false, '0.3.3')).toBe('🔴 Comment-mod v0.3.3')
+test('the status is a dot and the short name, green here and red elsewhere; the details row has the version', () => {
+  expect(statusFor(true)).toBe('🟢 Comment-mod')
+  expect(statusFor(false)).toBe('🔴 Comment-mod')
+  expect(versionFor('0.3.4')).toBe('Comment-mod v0.3.4')
   expect(colorFor(true)).toBe('success')
   expect(colorFor(false)).toBe('error')
   expect(detailFor(false)).toBe('Another session receives the dev overlay comments')
