@@ -71,11 +71,13 @@ export async function moveTo($: EngineInterface, me: Me, from: string | undefine
 // and red (`error`) while another one does.
 // The dot is an emoji: the desktop draws a chip nested in another plugin's hint as a grey pill, dropping Text colours,
 // and an emoji keeps its own.
-export const statusFor = (isOwner: boolean, version: string) => `${isOwner ? '🟢' : '🔴'} Comment-mod v${version}`
+// No version on the chip, to keep the line short: the details row carries it.
+export const statusFor = (isOwner: boolean) => `${isOwner ? '🟢' : '🔴'} Comment-mod`
 export const colorFor = (isOwner: boolean) => (isOwner ? 'success' : 'error')
-// The details row above the prompt, opened by a click on the status: where the comments go now.
+// The details row above the prompt, opened by a click on the status: where the comments go now, and the version.
 export const detailFor = (isOwner: boolean) =>
   isOwner ? 'This session receives the dev overlay comments' : 'Another session receives the dev overlay comments'
+export const versionFor = (version: string) => `Comment-mod v${version}`
 
 // What is drawn: whether this session receives the folder's comments, unknown (nothing drawn) until the first tick;
 // and whether the details row above the prompt is open.
@@ -166,14 +168,14 @@ export const register: Register = on => {
         {engine}
         {/* No `label`: given one, the desktop draws it plain, in place of the coloured Text. */}
         <Button key="comment-mod" plain onPress={() => setOpen($, view, !view.isOpen)}>
-          <Text color={colorFor(isOwner)}>{statusFor(isOwner, version)}</Text>
+          <Text color={colorFor(isOwner)}>{statusFor(isOwner)}</Text>
         </Button>
       </Box>
     )
   })
 
-  // The details, above the prompt while opened: where the comments go, Move to this session while another session
-  // receives them, and Hide.
+  // The details, above the prompt while opened: where the comments go, the version, Move to this session while another
+  // session receives them, and Hide.
   on('ui.render', { component: 'AbovePrompt' }, ($, e, next) => {
     const isOwner = view.isOwner
     if (e.props.hasSurvey || !view.isOpen || isOwner === undefined) return next(e)
@@ -182,6 +184,7 @@ export const register: Register = on => {
       <Box flexDirection="row" gap={1}>
         <Text color={colorFor(isOwner)}>●</Text>
         <Text>{detailFor(isOwner)}</Text>
+        <Text dimColor>· {versionFor(version)}</Text>
         {isOwner ? null : (
           <Button key="move" label="Move to this session" plain onPress={() => (me && folder ? takeHere($, me, view, folder) : undefined)} />
         )}
