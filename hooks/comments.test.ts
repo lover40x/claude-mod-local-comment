@@ -25,10 +25,22 @@ test('reads from the top when the file was cleared', async () => {
 })
 
 test('the prompt names the page, element and comment', async () => {
-  const text = promptFor(take(line('Make this smaller'), 0).fresh)
+  const text = promptFor(take(line('Make this smaller'), 0).fresh, '/repo')
   expect(text).toContain('/dashboard')
   expect(text).toContain('main > h1')
   expect(text).toContain('Make this smaller')
+  expect(text).not.toContain('Reference image')
+})
+
+test("the prompt names a comment's images by full path, and only the route's own files", async () => {
+  const images = ['.scratch/preview-comments/a-1.png', '../secret.png', '/etc/passwd', '.scratch/preview-comments/../x.png', 7]
+  const file = JSON.stringify({ at: 't', path: '/', selector: 'h1', text: '', comment: '', images }) + '\n'
+  const text = promptFor(take(file, 0).fresh, '/repo')
+  expect(text).toContain('Reference image (open with Read):\n  - /repo/.scratch/preview-comments/a-1.png')
+  expect(text).toContain('(no text: see the images)')
+  expect(text).not.toContain('secret')
+  expect(text).not.toContain('passwd')
+  expect(text).not.toContain('x.png')
 })
 
 // The plugin's store, which every session shares: the test's sessions share one `$` over it, and differ by who they

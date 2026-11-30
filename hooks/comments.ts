@@ -1,4 +1,10 @@
-export type Comment = { at: string; path: string; selector: string; text: string; comment: string }
+// `images`: reference pictures attached to the comment, as paths relative to the session's folder
+// (`.scratch/preview-comments/<name>.png`), saved there by the overlay's route.
+export type Comment = { at: string; path: string; selector: string; text: string; comment: string; images?: string[] }
+
+// The only image paths passed on: files the route saves, in its own folder, so a line in the file can't point Claude
+// at anything else on the machine.
+const IMAGE = /^\.scratch\/preview-comments\/[\w-][\w.-]*\.(png|jpe?g|gif|webp)$/
 
 // The lines past `offset`, parsed. A last line with no newline yet is still being written and waits. A file
 // shorter than the offset was cleared or replaced, so it is read from the top.
@@ -16,10 +22,21 @@ export function take(file: string, offset: number): { fresh: Comment[]; offset: 
   return { fresh, offset: lines.length }
 }
 
-export function promptFor(comments: Comment[]): string {
+export function imagesOf(c: Comment): string[] {
+  return Array.isArray(c.images) ? c.images.filter((p): p is string => typeof p === 'string' && IMAGE.test(p)) : []
+}
+
+// The prompt for `comments`, their images named by full path under `folder`: a plugin's prompt carries text only, so
+// Claude opens each with Read.
+export function promptFor(comments: Comment[], folder: string): string {
   const items = comments.map(c => {
     const quoted = c.text ? ` ("${c.text}")` : ''
-    return `- On \`${c.path}\`, element \`${c.selector}\`${quoted}:\n  ${c.comment.replace(/\n/g, '\n  ')}`
+    const images = imagesOf(c)
+    const said = c.comment.trim() ? c.comment.replace(/\n/g, '\n  ') : '(no text: see the images)'
+    const attached = images.length
+      ? `\n  Reference image${images.length > 1 ? 's' : ''} (open with Read):\n${images.map(p => `  - ${folder}/${p}`).join('\n')}`
+      : ''
+    return `- On \`${c.path}\`, element \`${c.selector}\`${quoted}:\n  ${said}${attached}`
   })
   const heading = comments.length > 1 ? 'Preview comments' : 'Preview comment'
   return `[${heading} from the dev server overlay]\n\n${items.join('\n\n')}`
