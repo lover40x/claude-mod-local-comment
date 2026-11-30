@@ -1,11 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 // Dev only (app/layout.tsx mounts it under `next dev`): click any element, write a comment, and it lands in
 // .scratch/preview-comments.jsonl through /api/dev/comments, where the Claude Browser Comment Mod plugin hands it to Claude.
+// Reference images go with it: Attach, paste into the box, or drop onto it.
 
 type Target = { el: Element; rect: DOMRect };
+
+// As the route takes them (app/api/dev/comments/route.ts).
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+const MAX_IMAGES = 6;
+const imagesIn = (files: FileList | null | undefined) => [...(files ?? [])].filter((f) => IMAGE_TYPES.includes(f.type));
 
 function selectorOf(el: Element): string {
   const parts: string[] = [];
@@ -38,13 +44,24 @@ export default function DevComments() {
   const [target, setTarget] = useState<Target | null>(null);
   const [draft, setDraft] = useState("");
   const [note, setNote] = useState("");
+  const [images, setImages] = useState<File[]>([]);
   // Read after mount: the server can't know the platform, and the Comment button is server-rendered.
   const [keys, setKeys] = useState({ toggle: "", send: "" });
   const box = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+
+  const previews = useMemo(() => images.map((f) => URL.createObjectURL(f)), [images]);
+  useEffect(() => () => previews.forEach((url) => URL.revokeObjectURL(url)), [previews]);
+  const attach = (files: File[]) => files.length && setImages((had) => [...had, ...files].slice(0, MAX_IMAGES));
+
+  const close = () => {
+    setTarget(null);
+    setImages([]);
+  };
 
   const toggle = () => {
     setIsOn((on) => !on);
-    setTarget(null);
+    close();
     setHover(null);
   };
 
@@ -90,7 +107,7 @@ export default function DevComments() {
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
-      if (target) setTarget(null);
+      if (target) close();
       else setIsOn(false);
     };
     const presses = ["pointerdown", "mousedown", "pointerup", "mouseup"] as const;
@@ -108,20 +125,25 @@ export default function DevComments() {
 
   useEffect(() => box.current?.focus(), [target]);
 
+  const canSend = !!draft.trim() || images.length > 0;
+
   async function send() {
-    if (!target || !draft.trim()) return;
+    if (!target || !canSend) return;
     const { el } = target;
     const text = ((el as HTMLElement).innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 120);
-    const res = await fetch("/api/dev/comments", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: location.pathname + location.search, selector: selectorOf(el), text, comment: draft }),
-    });
-    setNote(res.ok ? "Sent to Claude" : "Not sent: " + res.status);
-    setTimeout(() => setNote(""), 2500);
+    const form = new FormData();
+    form.set("path", location.pathname + location.search);
+    form.set("selector", selectorOf(el));
+    form.set("text", text);
+    form.set("comment", draft);
+    for (const image of images) form.append("image", image);
+    const res = await fetch("/api/dev/comments", { method: "POST", body: form });
+    const why = res.ok ? "" : ((await res.json().catch(() => null))?.error?.message ?? String(res.status));
+    setNote(res.ok ? "Sent to Claude" : "Not sent: " + why);
+    setTimeout(() => setNote(""), res.ok ? 2500 : 5000);
     if (res.ok) {
       setDraft("");
-      setTarget(null);
+      close();
     }
   }
 
@@ -129,7 +151,10 @@ export default function DevComments() {
     position: "fixed", left: r.left - 2, top: r.top - 2, width: r.width + 4, height: r.height + 4,
     border: `2px solid ${color}`, borderRadius: 4, pointerEvents: "none", zIndex: 99998,
   });
-  const below = target && target.rect.bottom + 150 < innerHeight;
+  // The popup's height, about: taller by a row of thumbnails once images are attached.
+  const tall = images.length ? 210 : 150;
+  const below = target && target.rect.bottom + tall < innerHeight;
+  const small: React.CSSProperties = { marginLeft: 4, fontSize: 11, opacity: 0.65 };
 
   return (
     <div data-dev-comments style={{ font: "13px system-ui, sans-serif", pointerEvents: "auto" }}>
@@ -137,11 +162,16 @@ export default function DevComments() {
       {target && <div style={outline(target.rect, "#2563eb")} />}
       {target && (
         <div
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            attach(imagesIn(e.dataTransfer.files));
+          }}
           style={{
             position: "fixed", zIndex: 99999, width: 300, padding: 8, background: "#fff", borderRadius: 8,
             boxShadow: "0 4px 20px rgba(0,0,0,.2)",
             left: Math.min(target.rect.left, innerWidth - 316),
-            top: below ? target.rect.bottom + 8 : Math.max(8, target.rect.top - 140),
+            top: below ? target.rect.bottom + 8 : Math.max(8, target.rect.top - tall + 10),
           }}
         >
           <textarea
@@ -149,14 +179,60 @@ export default function DevComments() {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => (e.metaKey || e.ctrlKey) && e.key === "Enter" && send()}
-            placeholder="Comment for Claude…"
+            onPaste={(e) => {
+              const pasted = imagesIn(e.clipboardData.files);
+              if (!pasted.length) return;
+              e.preventDefault();
+              attach(pasted);
+            }}
+            placeholder="Comment for Claude… (paste or drop images)"
             rows={3}
             style={{ width: "100%", boxSizing: "border-box", padding: 6, border: "1px solid #d4d4d8", borderRadius: 6, resize: "vertical", font: "inherit" }}
           />
-          <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", marginTop: 6 }}>
-            <button onClick={() => setTarget(null)} style={{ padding: "4px 10px" }}>Cancel</button>
-            <button onClick={send} disabled={!draft.trim()} style={{ padding: "4px 10px", background: "#111827", color: "#fff", borderRadius: 6 }}>
-              Send <span style={{ marginLeft: 4, fontSize: 11, opacity: 0.65 }}>{keys.send}</span>
+          {images.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+              {previews.map((url, i) => (
+                <div key={url} style={{ position: "relative", width: 52, height: 52 }}>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- a local blob preview */}
+                  <img src={url} alt={images[i]?.name ?? ""} style={{ width: 52, height: 52, objectFit: "cover", borderRadius: 4, border: "1px solid #d4d4d8" }} />
+                  <button
+                    onClick={() => setImages((had) => had.filter((_, j) => j !== i))}
+                    aria-label="Remove image"
+                    style={{
+                      position: "absolute", top: -6, right: -6, width: 18, height: 18, lineHeight: "16px", padding: 0,
+                      borderRadius: 999, background: "#111827", color: "#fff", fontSize: 12,
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <input
+            ref={picker}
+            type="file"
+            accept={IMAGE_TYPES.join(",")}
+            multiple
+            hidden
+            onChange={(e) => {
+              attach(imagesIn(e.target.files));
+              e.target.value = "";
+            }}
+          />
+          <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 6 }}>
+            <button
+              onClick={() => picker.current?.click()}
+              disabled={images.length >= MAX_IMAGES}
+              title={`Up to ${MAX_IMAGES} images: PNG, JPEG, GIF or WebP`}
+              style={{ padding: "4px 10px" }}
+            >
+              Attach{images.length > 0 && <span style={small}>{images.length}</span>}
+            </button>
+            <span style={{ flex: 1 }} />
+            <button onClick={close} style={{ padding: "4px 10px" }}>Cancel</button>
+            <button onClick={send} disabled={!canSend} style={{ padding: "4px 10px", background: "#111827", color: "#fff", borderRadius: 6 }}>
+              Send <span style={small}>{keys.send}</span>
             </button>
           </div>
         </div>
@@ -174,7 +250,7 @@ export default function DevComments() {
             "Commenting · Esc to stop"
           ) : (
             <>
-              Comment {keys.toggle && <span style={{ marginLeft: 4, fontSize: 11, opacity: 0.65 }}>{keys.toggle}</span>}
+              Comment {keys.toggle && <span style={small}>{keys.toggle}</span>}
             </>
           ))}
       </button>

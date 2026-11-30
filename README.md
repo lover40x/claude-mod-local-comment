@@ -2,7 +2,8 @@
 
 Comment on a running app like on an Artifact: click any element in the dev server's page, write a comment, and it
 reaches the Claude Code session working in that folder as a prompt, with the page's path, the element's selector and
-its text.
+its text. Reference images can go with it: **Attach**, paste into the comment box, or drop onto it (up to 6; PNG,
+JPEG, GIF or WebP, 10 MB each).
 
 Two halves:
 
@@ -42,6 +43,10 @@ to `.scratch/preview-comments.jsonl`, relative to the folder the Claude session 
 ```json
 {"at":"2026-10-14T04:00:00Z","path":"/dashboard","selector":"main > section.card","text":"Revenue by month","comment":"make this tile smaller"}
 ```
+
+A comment's images are files under `.scratch/preview-comments/`, named on its line as `"images": [".scratch/preview-comments/<name>.png"]`.
+A plugin's prompt carries text only, so the prompt gives Claude each image's full path to open; paths anywhere else
+are left out.
 
 The dev server and the Claude session must share that folder: comments from a server started in another worktree
 land in that worktree's `.scratch/`. A session in a git worktree reads the worktree's file only, never the main

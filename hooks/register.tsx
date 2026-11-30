@@ -136,7 +136,7 @@ export const register: Register = on => {
       if (!fresh.length) return
 
       $.ui.toast(`${fresh.length} preview comment${fresh.length > 1 ? 's' : ''} sent to Claude`)
-      await $.prompt.submit({ text: promptFor(fresh) })
+      await $.prompt.submit({ text: promptFor(fresh, dir) })
     })
 
     return next(e)
