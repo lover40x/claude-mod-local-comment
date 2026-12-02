@@ -5,10 +5,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 // Dev only (app/layout.tsx mounts it under `next dev`): click any element, write a comment, and it lands in
 // .scratch/preview-comments.jsonl through /api/dev/comments, where the Claude Browser Comment Mod plugin hands it to Claude.
 // Reference images go with it: Attach, paste into the box, or drop onto it.
-// Claude Browser Comment Mod overlay 0.4.1: the plugin compares this line with its own template's and offers
+// The dot on the Comment button says whether a Claude session reads this server's comments (green) or none does (red:
+// the route refuses them, and the comment stays in the box), checked every 5 seconds while the page is shown.
+// Claude Browser Comment Mod overlay 0.5.0: the plugin compares this line with its own template's and offers
 // Update overlay when they differ. Change it with every change to this file or the route.
 
 type Target = { el: Element; rect: DOMRect };
+// GET /api/dev/comments: this server's folder, and the folder whose session receives its comments, or null.
+type Heard = { cwd: string; to: string | null };
 
 // As the route takes them (app/api/dev/comments/route.ts).
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -47,6 +51,8 @@ export default function DevComments() {
   const [draft, setDraft] = useState("");
   const [note, setNote] = useState("");
   const [images, setImages] = useState<File[]>([]);
+  // Unknown (no dot) until the first check.
+  const [heard, setHeard] = useState<Heard | null>(null);
   // Read after mount: the server can't know the platform, and the Comment button is server-rendered.
   const [keys, setKeys] = useState({ toggle: "", send: "" });
   const box = useRef<HTMLTextAreaElement>(null);
@@ -127,6 +133,23 @@ export default function DevComments() {
 
   useEffect(() => box.current?.focus(), [target]);
 
+  const check = async () => {
+    if (document.hidden) return;
+    const res = await fetch("/api/dev/comments").catch(() => null);
+    const body = res?.ok ? await res.json().catch(() => null) : null;
+    setHeard(body && typeof body.cwd === "string" ? body : null);
+  };
+  useEffect(() => {
+    void check();
+    const timer = setInterval(check, 5000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, []);
+  const isUnheard = !!heard && !heard.to;
+
   const canSend = !!draft.trim() || images.length > 0;
 
   async function send() {
@@ -142,7 +165,8 @@ export default function DevComments() {
     const res = await fetch("/api/dev/comments", { method: "POST", body: form });
     const why = res.ok ? "" : ((await res.json().catch(() => null))?.error?.message ?? String(res.status));
     setNote(res.ok ? "Sent to Claude" : "Not sent: " + why);
-    setTimeout(() => setNote(""), res.ok ? 2500 : 5000);
+    setTimeout(() => setNote(""), res.ok ? 2500 : 8000);
+    void check();
     if (res.ok) {
       setDraft("");
       close();
@@ -176,6 +200,11 @@ export default function DevComments() {
             top: below ? target.rect.bottom + 8 : Math.max(8, target.rect.top - tall + 10),
           }}
         >
+          {isUnheard && (
+            <div style={{ marginBottom: 6, color: "#b91c1c", fontSize: 12 }}>
+              No Claude session reads this server&apos;s comments ({heard?.cwd}): Send will refuse.
+            </div>
+          )}
           <textarea
             ref={box}
             value={draft}
@@ -241,15 +270,21 @@ export default function DevComments() {
       )}
       <button
         onClick={toggle}
-        title={keys.toggle && `Comment mode (${keys.toggle})`}
+        title={[
+          keys.toggle && `Comment mode (${keys.toggle})`,
+          heard && (heard.to ? `Comments reach the Claude session in ${heard.to}` : `No Claude session reads comments for ${heard.cwd}`),
+        ].filter(Boolean).join(" · ")}
         style={{
           position: "fixed", right: 16, bottom: 16, zIndex: 99999, padding: "8px 14px", borderRadius: 999,
           background: isOn ? "#f97316" : "#111827", color: "#fff", boxShadow: "0 2px 10px rgba(0,0,0,.25)",
         }}
       >
+        {heard && !note && (
+          <span aria-hidden style={{ marginRight: 6, color: heard.to ? "#22c55e" : "#ef4444" }}>●</span>
+        )}
         {note ||
           (isOn ? (
-            "Commenting · Esc to stop"
+            isUnheard ? "Commenting · no Claude session listening" : "Commenting · Esc to stop"
           ) : (
             <>
               Comment {keys.toggle && <span style={small}>{keys.toggle}</span>}

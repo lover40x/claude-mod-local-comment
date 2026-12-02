@@ -1,6 +1,15 @@
-// `images`: reference pictures attached to the comment, as paths relative to the session's folder
-// (`.scratch/preview-comments/<name>.png`), saved there by the overlay's route.
-export type Comment = { at: string; path: string; selector: string; text: string; comment: string; images?: string[] }
+// `images`: reference pictures attached to the comment, as paths relative to the folder whose file holds the line
+// (`.scratch/preview-comments/<name>.png`), saved there by the overlay's route. `server`: the dev server's folder, from
+// 0.5.0, when it is not that folder (a server started in a subfolder of it).
+export type Comment = {
+  at: string
+  path: string
+  selector: string
+  text: string
+  comment: string
+  images?: string[]
+  server?: string
+}
 
 // The only image paths passed on: files the route saves, in its own folder, so a line in the file can't point Claude
 // at anything else on the machine.
@@ -27,8 +36,9 @@ export function imagesOf(c: Comment): string[] {
 }
 
 // The prompt for `comments`, their images named by full path under `folder`: a plugin's prompt carries text only, so
-// Claude opens each with Read.
-export function promptFor(comments: Comment[], folder: string): string {
+// Claude opens each with Read. `isElsewhere`: `folder` is another checkout than the session's (a worktree it reads for
+// nobody else), so the prompt names it, and Claude knows which copy of the code the page runs.
+export function promptFor(comments: Comment[], folder: string, isElsewhere = false): string {
   const items = comments.map(c => {
     const quoted = c.text ? ` ("${c.text}")` : ''
     const images = imagesOf(c)
@@ -36,8 +46,10 @@ export function promptFor(comments: Comment[], folder: string): string {
     const attached = images.length
       ? `\n  Reference image${images.length > 1 ? 's' : ''} (open with Read):\n${images.map(p => `  - ${folder}/${p}`).join('\n')}`
       : ''
-    return `- On \`${c.path}\`, element \`${c.selector}\`${quoted}:\n  ${said}${attached}`
+    const server = typeof c.server === 'string' && c.server !== folder ? ` (dev server in ${c.server})` : ''
+    return `- On \`${c.path}\`${server}, element \`${c.selector}\`${quoted}:\n  ${said}${attached}`
   })
   const heading = comments.length > 1 ? 'Preview comments' : 'Preview comment'
-  return `[${heading} from the dev server overlay]\n\n${items.join('\n\n')}`
+  const where = isElsewhere ? ` running in ${folder}` : ''
+  return `[${heading} from the dev server overlay${where}]\n\n${items.join('\n\n')}`
 }
