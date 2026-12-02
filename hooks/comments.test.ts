@@ -11,12 +11,15 @@ import {
   moveTo,
   overlayOf,
   owns,
+  poll,
   release,
   statusFor,
+  unheardFor,
   takeNew,
   updateOverlay,
   versionFor,
 } from './register'
+import { adopts, entryName, FRESH_MS, resolvePath, SERVER_FRESH_MS, silence } from './listen'
 
 const line = (comment: string) =>
   JSON.stringify({ at: 't', path: '/dashboard', selector: 'main > h1', text: 'Overview', comment }) + '\n'
@@ -191,4 +194,152 @@ test('Update overlay copies the two template files over the app, and the copy is
   await updateOverlay({ fs } as unknown as EngineInterface, '/plugin', '/repo')
   expect(isOld(files.get('/repo/app/dev-comments.tsx') ?? null, '0.4.1')).toBe(false)
   expect(files.get('/repo/app/api/dev/comments/route.ts')).toBe('// route')
+})
+
+// A file system over a map, for the checks below: folders are the prefixes of the files' paths.
+const disk = (entries: Record<string, string>) => {
+  const files = new Map(Object.entries(entries))
+  const isDir = (p: string) => [...files.keys()].some(k => k.startsWith(`${p}/`))
+  const fs = {
+    read: async (p: string) => (files.has(p) ? files.get(p)! : Promise.reject(new Error(`ENOENT ${p}`))),
+    write: async (p: string, text: string) => void files.set(p, text),
+    stat: async (p: string) => {
+      if (files.has(p)) return { kind: 'file', size: 0, mtimeMs: 0, isLink: false, realPath: p }
+      if (isDir(p)) return { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: p }
+      throw new Error(`ENOENT ${p}`)
+    },
+    list: async (p: string) => {
+      if (!isDir(p)) throw new Error(`ENOENT ${p}`)
+      const names = new Set([...files.keys()].filter(k => k.startsWith(`${p}/`)).map(k => k.slice(p.length + 1).split('/')[0]))
+      return [...names].map(name => ({ name, kind: files.has(`${p}/${name}`) ? 'file' : 'dir', size: 0, mtimeMs: 0, isLink: false }))
+    },
+  }
+  return { files, fs }
+}
+const withDisk = (entries: Record<string, string>) => {
+  const { files, fs } = disk(entries)
+  return { files, $: { ...shared(), fs } as unknown as EngineInterface }
+}
+
+// 2026-12-02: the session read /repo; a PR review served the app from a worktree in a scratchpad, whose route wrote the
+// worktree's own .scratch/ (an overlay from before 0.5.0), and the comments never came.
+const REPO = {
+  '/repo/.git/HEAD': 'ref: refs/heads/main',
+  '/repo/.git/worktrees/pr-219/gitdir': '/scratch/pr-219/.git',
+  '/repo/.git/worktrees/pr-219/commondir': '../..',
+  '/scratch/pr-219/.git': 'gitdir: /repo/.git/worktrees/pr-219',
+  '/scratch/pr-219/package.json': '{}',
+}
+const REG = '/home/.claude/comment-mod'
+
+test("a dev server in the repo's worktree reaches the session reading the main checkout", async () => {
+  const { files, $ } = withDisk(REPO)
+  const me = { session: 'main', startedAt: 1 }
+  let p = await poll($, me, '/repo', REG, 10)
+  expect(p.isOwner).toBe(true)
+  expect(p.adopted).toEqual(['/scratch/pr-219'])
+  expect(p.batches).toEqual([])
+
+  // The first comment ever there creates the file, and is sent.
+  files.set('/scratch/pr-219/.scratch/preview-comments.jsonl', line('Lost on 2026-12-02'))
+  p = await poll($, me, '/repo', REG, 12, p.adopted)
+  expect(p.batches.map(b => [b.folder, b.comments.map(c => c.comment)])).toEqual([['/scratch/pr-219', ['Lost on 2026-12-02']]])
+  expect(promptFor(p.batches[0]!.comments, '/scratch/pr-219', true)).toContain('overlay running in /scratch/pr-219]')
+
+  // Both folders are listed for the route, fresh.
+  const listed = JSON.parse(files.get(`${REG}/listening/${entryName('/scratch/pr-219')}`)!)
+  expect(listed).toEqual({ folder: '/scratch/pr-219', session: 'main', at: 12 })
+  expect(JSON.parse(files.get(`${REG}/listening/${entryName('/repo')}`)!).at).toBe(12)
+})
+
+test("the session's own first comment is sent, though the file did not exist before it", async () => {
+  const { files, $ } = withDisk({ '/app/package.json': '{}' })
+  const me = { session: 's', startedAt: 1 }
+  await poll($, me, '/app', REG, 1)
+  files.set('/app/.scratch/preview-comments.jsonl', line('first'))
+  expect((await poll($, me, '/app', REG, 3)).batches[0]!.comments.map(c => c.comment)).toEqual(['first'])
+})
+
+test('a session started in the worktree takes its comments over, and the main session stops reading them', async () => {
+  const { files, $ } = withDisk(REPO)
+  const main = { session: 'main', startedAt: 1 }
+  const wt = { session: 'wt', startedAt: 5 }
+  let p = await poll($, main, '/repo', REG, 2)
+  files.set('/scratch/pr-219/.scratch/preview-comments.jsonl', line('a'))
+  const q = await poll($, wt, '/scratch/pr-219', REG, 6)
+  expect(q.isOwner).toBe(true)
+  // The worktree session reads from where the main session's reading stood: 'a' was never sent, so it goes now.
+  expect(q.batches.map(b => b.comments.map(c => c.comment))).toEqual([['a']])
+  p = await poll($, main, '/repo', REG, 8, p.adopted)
+  expect(p.adopted).toEqual([])
+  expect(p.batches).toEqual([])
+})
+
+test("an adopting session that stopped is taken over; a session's own claim is not", async () => {
+  const { $ } = withDisk(REPO)
+  await poll($, { session: 'gone', startedAt: 1 }, '/repo', REG, 2)
+  // 'gone' crashed; a new session in /repo adopts the worktree once 'gone''s entry is stale.
+  const next = { session: 'next', startedAt: 3 }
+  expect((await poll($, next, '/repo', REG, 4)).adopted).toEqual([])
+  expect((await poll($, next, '/repo', REG, 2 + FRESH_MS)).adopted).toEqual(['/scratch/pr-219'])
+
+  await claim($, { session: 'wt', startedAt: 9 }, '/scratch/pr-219', 9)
+  expect(await adopts($, next, REG, '/scratch/pr-219', 10 * FRESH_MS)).toBe(false)
+})
+
+test('a session that leaves a folder lists it as stopped, so the route refuses its comments', async () => {
+  const { files, $ } = withDisk({ '/app/package.json': '{}' })
+  const me = { session: 's', startedAt: 1 }
+  await poll($, me, '/app', REG, 1)
+  await silence($, REG, me, '/app')
+  expect(JSON.parse(files.get(`${REG}/listening/${entryName('/app')}`)!).at).toBe(0)
+})
+
+test('a dev server nobody hears turns every status red, with a line for it', async () => {
+  const server = (cwd: string, to: string | null, at: number) => JSON.stringify({ cwd, origin: 'http://localhost:3181', to, at })
+  const { $ } = withDisk({
+    '/app/package.json': '{}',
+    [`${REG}/servers/${entryName('/copy')}`]: server('/copy', null, 100),
+    [`${REG}/servers/${entryName('/app')}`]: server('/app', '/app', 100),
+    [`${REG}/servers/${entryName('/closed')}`]: server('/closed', null, 100 - SERVER_FRESH_MS),
+  })
+  const p = await poll($, { session: 's', startedAt: 1 }, '/app', REG, 101)
+  expect(p.unheard.map(s => s.cwd)).toEqual(['/copy'])
+  expect(statusFor(p.isOwner, false, '0.5.0', p.unheard.length)).toBe('🔴 Comment-mod · 1 dev server unheard')
+  expect(colorFor(true, false, 1)).toBe('error')
+  expect(colorFor(true, true, 1)).toBe('error')
+  expect(unheardFor(p.unheard[0]!)).toContain('no session reads comments for /copy')
+})
+
+test("git's relative paths resolve as path.resolve does", () => {
+  expect(resolvePath('/repo/.git/worktrees/x', '../..')).toBe('/repo/.git')
+  expect(resolvePath('/a', '/b/./c/')).toBe('/b/c')
+})
+
+test("a worktree whose comments file links to the main checkout's (the 2026-12-02 stopgap) sends each comment once", async () => {
+  const { files, fs } = disk(REPO)
+  const main = '/repo/.scratch/preview-comments.jsonl'
+  const link = '/scratch/pr-219/.scratch/preview-comments.jsonl'
+  const linked = {
+    ...fs,
+    read: async (p: string) => fs.read(p === link ? main : p),
+    stat: async (p: string, o?: unknown) => (p === link ? { ...(await fs.stat(main)), isLink: true, realPath: main } : fs.stat(p)),
+  }
+  const $ = { ...shared(), fs: linked } as unknown as EngineInterface
+  const me = { session: 'main', startedAt: 1 }
+  files.set(main, line('old'))
+  let p = await poll($, me, '/repo', REG, 1)
+  files.set(main, line('old') + line('new'))
+  p = await poll($, me, '/repo', REG, 3, p.adopted)
+  expect(p.adopted).toEqual(['/scratch/pr-219'])
+  expect(p.batches.map(b => [b.folder, b.comments.map(c => c.comment)])).toEqual([['/repo', ['new']]])
+})
+
+test('between beats only the folder newly read and the session\'s own are listed again', async () => {
+  const { files, $ } = withDisk(REPO)
+  const me = { session: 'main', startedAt: 1 }
+  const p = await poll($, me, '/repo', REG, 1)
+  await poll($, me, '/repo', REG, 3, p.adopted, { beat: false })
+  expect(JSON.parse(files.get(`${REG}/listening/${entryName('/repo')}`)!).at).toBe(3)
+  expect(JSON.parse(files.get(`${REG}/listening/${entryName('/scratch/pr-219')}`)!).at).toBe(1)
 })

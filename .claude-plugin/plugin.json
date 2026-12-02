@@ -1,1 +1,1 @@
-{"name": "claude-browser-comment-mod", "version": "0.4.1", "description": "Hands comments left on a dev server's preview overlay (.scratch/preview-comments.jsonl in the session's folder) to Claude as prompts.", "author": {"name": "Poom"}, "license": "MIT"}
+{"name": "claude-browser-comment-mod", "version": "0.5.0", "description": "Hands comments left on a dev server's preview overlay to the Claude session that reads them, and says plainly when none does.", "author": {"name": "Poom"}, "license": "MIT"}
