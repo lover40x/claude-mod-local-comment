@@ -2,7 +2,21 @@ import type { EngineInterface } from 'claude-code'
 import { expect, test } from 'claude-code/testing'
 
 import { promptFor, take } from './comments'
-import { claim, colorFor, detailFor, type Me, moveTo, owns, release, statusFor, takeNew, versionFor } from './register'
+import {
+  claim,
+  colorFor,
+  detailFor,
+  isOld,
+  type Me,
+  moveTo,
+  overlayOf,
+  owns,
+  release,
+  statusFor,
+  takeNew,
+  updateOverlay,
+  versionFor,
+} from './register'
 
 const line = (comment: string) =>
   JSON.stringify({ at: 't', path: '/dashboard', selector: 'main > h1', text: 'Overview', comment }) + '\n'
@@ -151,4 +165,30 @@ test('the status is a dot and the short name, green here and red elsewhere; the 
   expect(colorFor(true)).toBe('success')
   expect(colorFor(false)).toBe('error')
   expect(detailFor(false)).toBe('Another session receives the dev overlay comments')
+})
+
+test("an app's overlay is old when its marker is missing or not the template's; no overlay is not old", () => {
+  const marked = (v: string) => `// Claude Browser Comment Mod overlay ${v}: the plugin compares this line`
+  expect(overlayOf(marked('0.4.1'))).toBe('0.4.1')
+  expect(isOld(marked('0.4.1'), '0.4.1')).toBe(false)
+  expect(isOld(marked('0.4.0'), '0.4.1')).toBe(true)
+  expect(isOld('"use client"; // a copy from before 0.4.1', '0.4.1')).toBe(true)
+  expect(isOld(null, '0.4.1')).toBe(false)
+  expect(statusFor(true, true, '0.4.1')).toBe('🟡 Comment-mod v0.4.1 · overlay old')
+  expect(colorFor(false, true)).toBe('warning')
+})
+
+test('Update overlay copies the two template files over the app, and the copy is then current', async () => {
+  const files = new Map<string, string>([
+    ['/plugin/templates/nextjs/app/dev-comments.tsx', '// Claude Browser Comment Mod overlay 0.4.1'],
+    ['/plugin/templates/nextjs/app/api/dev/comments/route.ts', '// route'],
+    ['/repo/app/dev-comments.tsx', '// old'],
+  ])
+  const fs = {
+    read: async (path: string) => files.get(path) ?? Promise.reject(new Error('ENOENT')),
+    write: async (path: string, text: string) => void files.set(path, text),
+  }
+  await updateOverlay({ fs } as unknown as EngineInterface, '/plugin', '/repo')
+  expect(isOld(files.get('/repo/app/dev-comments.tsx') ?? null, '0.4.1')).toBe(false)
+  expect(files.get('/repo/app/api/dev/comments/route.ts')).toBe('// route')
 })

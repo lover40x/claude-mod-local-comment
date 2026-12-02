@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 // Dev only (app/layout.tsx mounts it under `next dev`): click any element, write a comment, and it lands in
 // .scratch/preview-comments.jsonl through /api/dev/comments, where the Claude Browser Comment Mod plugin hands it to Claude.
 // Reference images go with it: Attach, paste into the box, or drop onto it.
+// Claude Browser Comment Mod overlay 0.4.1: the plugin compares this line with its own template's and offers
+// Update overlay when they differ. Change it with every change to this file or the route.
 
 type Target = { el: Element; rect: DOMRect };
 
