@@ -295,7 +295,7 @@ test('a session that leaves a folder lists it as stopped, so the route refuses i
   expect(JSON.parse(files.get(`${REG}/listening/${entryName('/app')}`)!).at).toBe(0)
 })
 
-test('a dev server nobody hears turns every status orange, with a line for it', async () => {
+test('a dev server nobody hears turns every status red, with a line for it', async () => {
   const server = (cwd: string, to: string | null, at: number) => JSON.stringify({ cwd, origin: 'http://localhost:3181', to, at })
   const { $ } = withDisk({
     '/app/package.json': '{}',
@@ -305,8 +305,9 @@ test('a dev server nobody hears turns every status orange, with a line for it', 
   })
   const p = await poll($, { session: 's', startedAt: 1 }, '/app', REG, 101)
   expect(p.unheard.map(s => s.cwd)).toEqual(['/copy'])
-  expect(statusFor(p.isOwner, false, '0.5.0', p.unheard.length)).toBe('🟠 Comment-mod · 1 dev server unheard')
-  expect(colorFor(true, false, 1)).toBe('warning')
+  expect(statusFor(p.isOwner, false, '0.5.0', p.unheard.length)).toBe('🔴 Comment-mod · 1 dev server unheard')
+  expect(colorFor(true, false, 1)).toBe('error')
+  expect(colorFor(true, true, 1)).toBe('error')
   expect(unheardFor(p.unheard[0]!)).toContain('no session reads comments for /copy')
 })
 

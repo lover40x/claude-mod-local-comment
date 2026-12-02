@@ -74,7 +74,7 @@ wrote the worktree's `.scratch/`, the status stayed green, and the comments neve
   that worktree, or `/comments here` there, takes its comments over. This works with an overlay from before 0.5.0 too.
 - **Every session says when a server is unheard.** The route also writes `~/.claude/comment-mod/servers/<folder>.json`
   each time its overlay checks in; while a page whose comments reach no session is open, the status in every session
-  reads `🟠 Comment-mod · 1 dev server unheard`, and its details row names the server and its folder.
+  reads `🔴 Comment-mod · 1 dev server unheard` (red, as when another session receives the comments), and its details row names the server and its folder.
 
 A server in a folder outside every repository a session reads (a copy, not a worktree) is refused, never lost: start
 the server from the session's folder, or open Claude Code in the server's folder.
@@ -83,7 +83,7 @@ the server from the session's folder, or open Claude Code in the server's folder
 
 One session per folder receives its comments; the others leave the file alone. The line under the prompt says which:
 `🟢 Comment-mod` when this session receives them, `🔴 Comment-mod` when another session does, and
-`🟠 Comment-mod · N dev servers unheard` in every session while an open page's comments reach no session. Clicking it opens a row
+`🔴 Comment-mod · N dev servers unheard` in every session while an open page's comments reach no session. Clicking it opens a row
 above the prompt that says where the comments go and the mod's version, with a **Move to this session** button while another
 session receives them (the same as `/comments here`) and **Hide**.
 

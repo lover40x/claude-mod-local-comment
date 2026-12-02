@@ -139,20 +139,21 @@ export const isOld = (app: string | null, template: string | undefined) =>
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-// The status under the prompt: orange (the theme's `warning`) while a dev server's comments reach no session, whichever
-// session this is; else yellow, with the version, while the app's overlay is old; else green (`success`) while this
-// session receives the folder's comments and red (`error`) while another one does.
+// The status under the prompt: red (the theme's `error`), as for any comments that don't come here, while a dev
+// server's comments reach no session, whichever session this is; else yellow (`warning`), with the version, while the
+// app's overlay is old; else green (`success`) while this session receives the folder's comments and red while
+// another one does.
 // The dot is an emoji: the desktop draws a chip nested in another plugin's hint as a grey pill, dropping Text colours,
 // and an emoji keeps its own.
 // No version on a green or red chip, to keep the line short: the details row carries it.
 export const statusFor = (isOwner: boolean, isOverlayOld = false, version = '?', unheard = 0) =>
   unheard
-    ? `🟠 Comment-mod · ${plural(unheard, 'dev server')} unheard`
+    ? `🔴 Comment-mod · ${plural(unheard, 'dev server')} unheard`
     : isOverlayOld
       ? `🟡 Comment-mod v${version} · overlay old`
       : `${isOwner ? '🟢' : '🔴'} Comment-mod`
 export const colorFor = (isOwner: boolean, isOverlayOld = false, unheard = 0) =>
-  unheard || isOverlayOld ? 'warning' : isOwner ? 'success' : 'error'
+  unheard ? 'error' : isOverlayOld ? 'warning' : isOwner ? 'success' : 'error'
 const nameOf = (path: string) => path.replace(/\/+$/, '').split('/').pop() ?? path
 // The details row above the prompt, opened by a click on the status: where the comments go now, and the version.
 export const detailFor = (isOwner: boolean, adopted: readonly string[] = []) =>
@@ -264,7 +265,7 @@ export const register: Register = on => {
   })
 
   // A chip on the hint line under the chat box, beside the app's own hints: green while this session receives the
-  // comments, red while another one does, orange while a dev server's comments reach nobody. The desktop draws that
+  // comments, red while another one does or while a dev server's comments reach nobody. The desktop draws that
   // line whole, hidden Boxes included, so nothing there waits for a hover: a click opens the details row above the
   // prompt, where buttons draw as meant.
   on('ui.render', { component: 'PromptHint' }, async ($, e, next) => {
@@ -318,7 +319,7 @@ export const register: Register = on => {
         </Box>
         {view.unheard.map(s => (
           <Box key={`unheard-${s.cwd}`} flexDirection="row" gap={1}>
-            <Text color="warning">●</Text>
+            <Text color="error">●</Text>
             <Text>{unheardFor(s)}</Text>
           </Box>
         ))}
