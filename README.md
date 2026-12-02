@@ -71,6 +71,16 @@ session receives them (the same as `/comments here`) and **Hide**.
 After installing or updating the plugin, restart the sessions already open: a running session keeps the version it
 started with, and one from before 0.3.0 still sends every folder's comments to whichever session reads first.
 
+## Keeping the overlay current
+
+Updating the plugin never changes the overlay copied into an app. From 0.4.1 the template's
+`app/dev-comments.tsx` carries a marker line (`Claude Browser Comment Mod overlay 0.4.1`), and the plugin compares the
+app's copy with its own template's. When they differ (a copy from before 0.4.1 has no marker), the status reads
+`🟡 Comment-mod v0.4.1 · overlay old`; click it, then **Update overlay**, which copies `templates/nextjs/`'s two files
+over the app's `app/dev-comments.tsx` and `app/api/dev/comments/route.ts`, and nothing else. A local edit to those
+two files is replaced, so keep app-specific changes out of them. Only a Next.js app with `app/` at the folder's root is
+checked. Change the marker with every change to either template file.
+
 ## Check it
 
 ```

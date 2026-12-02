@@ -67,26 +67,43 @@ export async function moveTo($: EngineInterface, me: Me, from: string | undefine
   return to
 }
 
+// The overlay in the app, copied from templates/nextjs. Plugin updates never touch the app's copy, so the plugin
+// compares the copy's marker line with its own template's.
+// ponytail: Next.js at the folder's root only (app/); a src/app layout reads as no overlay, so no warning.
+export const OVERLAY_FILES = ['app/dev-comments.tsx', 'app/api/dev/comments/route.ts']
+export const overlayOf = (text: string) => /Comment Mod overlay (\d+\.\d+\.\d+)/.exec(text)?.[1]
+// Old: the folder has an overlay and its marker (none before 0.4.1) is not the template's. No overlay is not old.
+export const isOld = (app: string | null, template: string | undefined) =>
+  typeof app === 'string' && overlayOf(app) !== template
+
 // The status under the prompt, drawn green (the theme's `success`) while this session receives the folder's comments
-// and red (`error`) while another one does.
+// and red (`error`) while another one does; yellow (`warning`), with the version, while the app's overlay is old.
 // The dot is an emoji: the desktop draws a chip nested in another plugin's hint as a grey pill, dropping Text colours,
 // and an emoji keeps its own.
-// No version on the chip, to keep the line short: the details row carries it.
-export const statusFor = (isOwner: boolean) => `${isOwner ? '🟢' : '🔴'} Comment-mod`
-export const colorFor = (isOwner: boolean) => (isOwner ? 'success' : 'error')
+// No version on a green or red chip, to keep the line short: the details row carries it.
+export const statusFor = (isOwner: boolean, isOverlayOld = false, version = '?') =>
+  isOverlayOld ? `🟡 Comment-mod v${version} · overlay old` : `${isOwner ? '🟢' : '🔴'} Comment-mod`
+export const colorFor = (isOwner: boolean, isOverlayOld = false) =>
+  isOverlayOld ? 'warning' : isOwner ? 'success' : 'error'
 // The details row above the prompt, opened by a click on the status: where the comments go now, and the version.
 export const detailFor = (isOwner: boolean) =>
   isOwner ? 'This session receives the dev overlay comments' : 'Another session receives the dev overlay comments'
 export const versionFor = (version: string) => `Comment-mod v${version}`
 
 // What is drawn: whether this session receives the folder's comments, unknown (nothing drawn) until the first tick;
-// and whether the details row above the prompt is open.
-type View = { isOwner?: boolean; isOpen?: boolean }
+// whether the app's overlay is old; and whether the details row above the prompt is open.
+type View = { isOwner?: boolean; isOverlayOld?: boolean; isOpen?: boolean }
 
-function show($: EngineInterface, view: View, isOwner: boolean): void {
-  if (view.isOwner === isOwner) return
+function show($: EngineInterface, view: View, isOwner: boolean, isOverlayOld = view.isOverlayOld): void {
+  if (view.isOwner === isOwner && view.isOverlayOld === isOverlayOld) return
   view.isOwner = isOwner
+  view.isOverlayOld = isOverlayOld
   $.ui.invalidate('ui.render')
+}
+
+// The row's Update overlay: copies the plugin's templates over the app's overlay files, and nothing else.
+export async function updateOverlay($: EngineInterface, root: string, dir: string): Promise<void> {
+  for (const file of OVERLAY_FILES) await $.fs.write(`${dir}/${file}`, await $.fs.read(`${root}/templates/nextjs/${file}`))
 }
 
 function setOpen($: EngineInterface, view: View, isOpen: boolean): void {
@@ -105,6 +122,7 @@ export const register: Register = on => {
   let folder: string | undefined
   const view: View = {}
   let version = '?'
+  let overlay: string | undefined
 
   on('session.start', async ($, e, next) => {
     me = { session: await $.session.id(), startedAt: await $.clock.now() }
@@ -112,6 +130,10 @@ export const register: Register = on => {
       .read(`${$.plugin.root}/.claude-plugin/plugin.json`)
       .then(text => String(JSON.parse(text).version ?? '?'))
       .catch(() => '?')
+    overlay = await $.fs
+      .read(`${$.plugin.root}/templates/nextjs/${OVERLAY_FILES[0]}`)
+      .then(overlayOf)
+      .catch(() => undefined)
     // 0.3.1 and earlier pinned a status line; this version draws on the hint line instead.
     $.ui.status(undefined)
     await $.command.register({
@@ -127,7 +149,8 @@ export const register: Register = on => {
       const dir = (folder = await moveTo($, me, folder, await folderOf($)))
       if (!dir) return
       const isOwner = await owns($, me, dir)
-      show($, view, isOwner)
+      const app = await $.fs.read(`${dir}/${OVERLAY_FILES[0]}`).catch(() => null)
+      show($, view, isOwner, isOld(app, overlay))
       if (!isOwner) return
 
       const file = await $.fs.read(`${dir}/${FILE}`).catch(() => null)
@@ -168,7 +191,7 @@ export const register: Register = on => {
         {engine}
         {/* No `label`: given one, the desktop draws it plain, in place of the coloured Text. */}
         <Button key="comment-mod" plain onPress={() => setOpen($, view, !view.isOpen)}>
-          <Text color={colorFor(isOwner)}>{statusFor(isOwner)}</Text>
+          <Text color={colorFor(isOwner, view.isOverlayOld)}>{statusFor(isOwner, view.isOverlayOld, version)}</Text>
         </Button>
       </Box>
     )
@@ -185,6 +208,19 @@ export const register: Register = on => {
         <Text color={colorFor(isOwner)}>●</Text>
         <Text>{detailFor(isOwner)}</Text>
         <Text dimColor>· {versionFor(version)}</Text>
+        {view.isOverlayOld && folder ? (
+          <Button
+            key="update-overlay"
+            label="Update overlay"
+            onPress={async () => {
+              const dir = folder
+              if (!dir) return
+              await updateOverlay($, $.plugin.root, dir)
+              show($, view, view.isOwner ?? isOwner, false)
+              $.ui.toast(`Overlay updated to ${overlay ?? version}: ${OVERLAY_FILES.join(', ')}`)
+            }}
+          />
+        ) : null}
         {isOwner ? null : (
           <Button key="move" label="Move to this session" plain onPress={() => (me && folder ? takeHere($, me, view, folder) : undefined)} />
         )}
