@@ -109,6 +109,13 @@ over the app's `app/dev-comments.tsx` and `app/api/dev/comments/route.ts`, and n
 two files is replaced, so keep app-specific changes out of them. Only a Next.js app with `app/` at the folder's root is
 checked. Change the marker with every change to either template file.
 
+From 0.5.1 a Next.js app with **no** overlay is flagged too: when the session's folder has `next` in `package.json`
+and an `app/` folder but no `app/dev-comments.tsx`, the status reads `🟡 Comment-mod · no overlay` (an unheard dev
+server still wins with red). Before, only an existing copy was checked, so on 2026-12-03 HROS showed green while its
+pages had no Comment button at all. The details row has **Add overlay**, which asks Claude to copy the two files and
+mount `<DevComments />` in every root layout (an app can have several), then check the button shows. An app that
+should never have the overlay keeps the yellow chip; a `src/app` layout isn't checked.
+
 An overlay from before 0.5.0 still works with this plugin (in the session's folder and its worktrees), but only the
 0.5.0 route refuses a comment no session would read and shows the dot. A 0.5.0 route needs sessions on plugin 0.5.0
 or later: an older session lists nothing, so the route refuses its comments. Restart open sessions after updating.
