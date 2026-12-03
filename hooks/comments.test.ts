@@ -3,10 +3,13 @@ import { expect, test } from 'claude-code/testing'
 
 import { promptFor, take } from './comments'
 import {
+  addOverlayPrompt,
   claim,
   colorFor,
   detailFor,
+  isMissing,
   isOld,
+  missingFor,
   type Me,
   moveTo,
   overlayOf,
@@ -179,6 +182,30 @@ test("an app's overlay is old when its marker is missing or not the template's; 
   expect(isOld(null, '0.4.1')).toBe(false)
   expect(statusFor(true, true, '0.4.1')).toBe('🟡 Comment-mod v0.4.1 · overlay old')
   expect(colorFor(false, true)).toBe('warning')
+})
+
+test('a Next.js app with app/ and no overlay is missing one; anything else is not', () => {
+  const next = JSON.stringify({ dependencies: { next: '^16.0.0' } })
+  expect(isMissing(next, true, null)).toBe(true)
+  expect(isMissing(JSON.stringify({ devDependencies: { next: '16' } }), true, null)).toBe(true)
+  expect(isMissing(next, true, '// Claude Browser Comment Mod overlay 0.5.0')).toBe(false) // has one
+  expect(isMissing(next, false, null)).toBe(false) // src/app or pages/: not checked
+  expect(isMissing(JSON.stringify({ dependencies: { vite: '7' } }), true, null)).toBe(false) // not Next.js
+  expect(isMissing(null, true, null)).toBe(false) // no package.json
+  expect(isMissing('{ not json', true, null)).toBe(false)
+})
+
+test('a missing overlay is yellow, under an unheard server and above an old overlay', () => {
+  expect(statusFor(true, false, '0.5.1', 0, true)).toBe('🟡 Comment-mod · no overlay')
+  expect(colorFor(true, false, 0, true)).toBe('warning')
+  expect(statusFor(true, true, '0.5.1', 0, true)).toBe('🟡 Comment-mod · no overlay')
+  expect(statusFor(true, false, '0.5.1', 1, true)).toBe('🔴 Comment-mod · 1 dev server unheard')
+  expect(colorFor(true, false, 1, true)).toBe('error')
+  expect(statusFor(true, false, '0.5.1')).toBe('🟢 Comment-mod')
+  expect(missingFor('/Users/me/HROS')).toBe('HROS is a Next.js app with no comment overlay, so its pages have no Comment button.')
+  const prompt = addOverlayPrompt('/plugin', '/Users/me/HROS')
+  expect(prompt).toContain('/plugin/templates/nextjs/app/dev-comments.tsx to /Users/me/HROS/app/dev-comments.tsx')
+  expect(prompt).toContain('every root layout')
 })
 
 test('Update overlay copies the two template files over the app, and the copy is then current', async () => {

@@ -130,30 +130,55 @@ export async function poll(
 
 // The overlay in the app, copied from templates/nextjs. Plugin updates never touch the app's copy, so the plugin
 // compares the copy's marker line with its own template's.
-// ponytail: Next.js at the folder's root only (app/); a src/app layout reads as no overlay, so no warning.
+// ponytail: Next.js at the folder's root only (app/); a src/app layout is neither old nor missing, so no warning.
 export const OVERLAY_FILES = ['app/dev-comments.tsx', 'app/api/dev/comments/route.ts']
 export const overlayOf = (text: string) => /Comment Mod overlay (\d+\.\d+\.\d+)/.exec(text)?.[1]
 // Old: the folder has an overlay and its marker (none before 0.4.1) is not the template's. No overlay is not old.
 export const isOld = (app: string | null, template: string | undefined) =>
   typeof app === 'string' && overlayOf(app) !== template
+// Missing: a Next.js App Router app (`next` in package.json, `app/` at the folder's root) with no overlay, so its
+// pages have no Comment button. On 2026-12-03 HROS had none while the status stayed green, because only an existing
+// copy was ever checked.
+export const isMissing = (pkg: string | null, hasAppDir: boolean, app: string | null) => {
+  if (app !== null || !hasAppDir || pkg === null) return false
+  try {
+    const p = JSON.parse(pkg) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> }
+    return !!(p.dependencies?.next ?? p.devDependencies?.next)
+  } catch {
+    return false
+  }
+}
+// What Add overlay asks Claude to do: the two files are a copy, but mounting it means editing the app's root layouts,
+// which only Claude can do well (an app can have several, as HROS has three).
+export const addOverlayPrompt = (root: string, dir: string) =>
+  `Add the Claude Browser Comment Mod overlay to the app in ${dir}, so its pages get the Comment button: copy ` +
+  `${root}/templates/nextjs/app/dev-comments.tsx to ${dir}/app/dev-comments.tsx and ` +
+  `${root}/templates/nextjs/app/api/dev/comments/route.ts to ${dir}/app/api/dev/comments/route.ts, then in every root ` +
+  `layout (each app/**/layout.tsx with its own <body>) import DevComments from "@/app/dev-comments" (or a relative path) ` +
+  `and mount {process.env.NODE_ENV === "development" && <DevComments />} inside <body>. Keep .scratch/ git-ignored. ` +
+  `Then check the Comment button shows on a page of the running dev server. See ${root}/README.md, "Add the overlay to a Next.js app".`
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 
 // The status under the prompt: red (the theme's `error`), as for any comments that don't come here, while a dev
-// server's comments reach no session, whichever session this is; else yellow (`warning`), with the version, while the
-// app's overlay is old; else green (`success`) while this session receives the folder's comments and red while
-// another one does.
+// server's comments reach no session, whichever session this is; else yellow (`warning`) while the folder's Next.js
+// app has no overlay, or, with the version, while its overlay is old; else green (`success`) while this session
+// receives the folder's comments and red while another one does.
 // The dot is an emoji: the desktop draws a chip nested in another plugin's hint as a grey pill, dropping Text colours,
 // and an emoji keeps its own.
 // No version on a green or red chip, to keep the line short: the details row carries it.
-export const statusFor = (isOwner: boolean, isOverlayOld = false, version = '?', unheard = 0) =>
+export const statusFor = (isOwner: boolean, isOverlayOld = false, version = '?', unheard = 0, isOverlayMissing = false) =>
   unheard
     ? `🔴 Comment-mod · ${plural(unheard, 'dev server')} unheard`
-    : isOverlayOld
-      ? `🟡 Comment-mod v${version} · overlay old`
-      : `${isOwner ? '🟢' : '🔴'} Comment-mod`
-export const colorFor = (isOwner: boolean, isOverlayOld = false, unheard = 0) =>
-  unheard ? 'error' : isOverlayOld ? 'warning' : isOwner ? 'success' : 'error'
+    : isOverlayMissing
+      ? '🟡 Comment-mod · no overlay'
+      : isOverlayOld
+        ? `🟡 Comment-mod v${version} · overlay old`
+        : `${isOwner ? '🟢' : '🔴'} Comment-mod`
+export const colorFor = (isOwner: boolean, isOverlayOld = false, unheard = 0, isOverlayMissing = false) =>
+  unheard ? 'error' : isOverlayMissing || isOverlayOld ? 'warning' : isOwner ? 'success' : 'error'
+export const missingFor = (dir: string) =>
+  `${nameOf(dir)} is a Next.js app with no comment overlay, so its pages have no Comment button.`
 const nameOf = (path: string) => path.replace(/\/+$/, '').split('/').pop() ?? path
 // The details row above the prompt, opened by a click on the status: where the comments go now, and the version.
 export const detailFor = (isOwner: boolean, adopted: readonly string[] = []) =>
@@ -170,11 +195,18 @@ export const versionFor = (version: string) => `Comment-mod v${version}`
 // What is drawn: whether this session receives the folder's comments, unknown (nothing drawn) until the first tick;
 // the other checkouts it reads; the dev servers nobody hears; whether the app's overlay is old; and whether the
 // details row above the prompt is open.
-type View = { isOwner?: boolean; adopted: string[]; unheard: Server[]; isOverlayOld?: boolean; isOpen?: boolean }
+type View = {
+  isOwner?: boolean
+  adopted: string[]
+  unheard: Server[]
+  isOverlayOld?: boolean
+  isOverlayMissing?: boolean
+  isOpen?: boolean
+}
 
 function show($: EngineInterface, view: View, next: Omit<View, 'isOpen'>): void {
-  const was = JSON.stringify([view.isOwner, view.adopted, view.unheard.map(s => s.cwd), view.isOverlayOld])
-  const now = JSON.stringify([next.isOwner, next.adopted, next.unheard.map(s => s.cwd), next.isOverlayOld])
+  const was = JSON.stringify([view.isOwner, view.adopted, view.unheard.map(s => s.cwd), view.isOverlayOld, view.isOverlayMissing])
+  const now = JSON.stringify([next.isOwner, next.adopted, next.unheard.map(s => s.cwd), next.isOverlayOld, next.isOverlayMissing])
   Object.assign(view, next)
   if (was !== now) $.ui.invalidate('ui.render')
 }
@@ -236,7 +268,13 @@ export const register: Register = on => {
       // The other checkouts' entries every third tick (6s), well inside FRESH_MS.
       const result = await poll($, me, dir, reg, await $.clock.now(), view.adopted, { beat: ticks++ % 3 === 0, cache })
       const app = await $.fs.read(`${dir}/${OVERLAY_FILES[0]}`).catch(() => null)
-      show($, view, { ...result, isOverlayOld: isOld(app, overlay) })
+      const pkg = app === null ? await $.fs.read(`${dir}/package.json`).catch(() => null) : null
+      const hasAppDir = app === null && (await $.fs.stat(`${dir}/app`).catch(() => null))?.kind === 'dir'
+      show($, view, {
+        ...result,
+        isOverlayOld: isOld(app, overlay),
+        isOverlayMissing: isMissing(pkg === null ? null : String(pkg), hasAppDir, app),
+      })
 
       for (const { folder: from, comments } of result.batches) {
         const n = comments.length
@@ -256,11 +294,14 @@ export const register: Register = on => {
     const isOwner = await owns($, me, dir)
     const also = isOwner && view.adopted.length ? ` Also from ${view.adopted.map(f => `${f}/${FILE}`).join(', ')}.` : ''
     const unheard = view.unheard.map(s => `\n${unheardFor(s)}`).join('')
+    const missing = view.isOverlayMissing ? `\n${missingFor(dir)} Open the status's details and press Add overlay.` : ''
     return {
       text:
         (isOwner
           ? `Comments from ${dir}/${FILE} come to this session.${also}`
-          : `Another session receives the comments from ${dir}/${FILE}. Run /comments here to take them.`) + unheard,
+          : `Another session receives the comments from ${dir}/${FILE}. Run /comments here to take them.`) +
+        missing +
+        unheard,
     }
   })
 
@@ -279,8 +320,8 @@ export const register: Register = on => {
         {engine}
         {/* No `label`: given one, the desktop draws it plain, in place of the coloured Text. */}
         <Button key="comment-mod" plain onPress={() => setOpen($, view, !view.isOpen)}>
-          <Text color={colorFor(isOwner, view.isOverlayOld, unheard)}>
-            {statusFor(isOwner, view.isOverlayOld, version, unheard)}
+          <Text color={colorFor(isOwner, view.isOverlayOld, unheard, view.isOverlayMissing)}>
+            {statusFor(isOwner, view.isOverlayOld, version, unheard, view.isOverlayMissing)}
           </Text>
         </Button>
       </Box>
@@ -317,6 +358,22 @@ export const register: Register = on => {
           )}
           <Button key="hide" label="Hide" plain dimColor onPress={() => setOpen($, view, false)} />
         </Box>
+        {view.isOverlayMissing && folder ? (
+          <Box key="missing" flexDirection="row" gap={1}>
+            <Text color="warning">●</Text>
+            <Text>{missingFor(folder)}</Text>
+            <Button
+              key="add-overlay"
+              label="Add overlay"
+              onPress={async () => {
+                const dir = folder
+                if (!dir) return
+                setOpen($, view, false)
+                await $.prompt.submit({ text: addOverlayPrompt($.plugin.root, dir) })
+              }}
+            />
+          </Box>
+        ) : null}
         {view.unheard.map(s => (
           <Box key={`unheard-${s.cwd}`} flexDirection="row" gap={1}>
             <Text color="error">●</Text>
