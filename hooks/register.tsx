@@ -85,9 +85,40 @@ export type Batch = { folder: string; comments: Comment[] }
 // servers whose comments reach no session, and the new comments, per folder.
 export type Poll = { isOwner: boolean; adopted: string[]; unheard: Server[]; batches: Batch[] }
 
+// Comments taken from a folder's file that did not enter the session, offered again before the file's new lines.
+const heldKey = (folder: string) => `held:${folder}`
+
+// Hands a folder's comments to Claude: into the running turn, after the tool calls under way (`wait: false`), or as a
+// turn of their own when the session is idle. Without `wait: false` a plugin's prompt waits for the session to be idle:
+// on 2026-12-13 a comment sent while Claude was mid-task sat in the queue behind a turn that went on for over ten
+// minutes, the dot green all along, and an interrupt would have dropped it. Returns undefined once the comments
+// entered, else why not: then they are held for the next tick, and the folder is listed as stopped until they enter,
+// so the route refuses new comments and the dot turns red, rather than taking comments that would not arrive either.
+export async function deliver(
+  $: EngineInterface,
+  me: Me,
+  reg: string | undefined,
+  { folder, comments }: Batch,
+  isElsewhere: boolean,
+): Promise<string | undefined> {
+  const why = await $.prompt.submit({ text: promptFor(comments, folder, isElsewhere), wait: false }).then(
+    r => (r.drop === undefined ? undefined : `refused: ${r.drop}`),
+    (e: unknown) => (e instanceof Error ? e.message : String(e)) || 'failed',
+  )
+  if (why === undefined) {
+    await $.store.delete(heldKey(folder))
+    return undefined
+  }
+  await $.store.set(heldKey(folder), comments)
+  if (reg) await silence($, reg, me, folder).catch(() => undefined)
+  return why
+}
+
 // `reg` is the meeting folder (listen.ts), undefined when HOME is unknown; `wasAdopted`, the last tick's `adopted`;
 // `beat`, whether to refresh this session's entries there this tick (every few ticks: a repository can have dozens of
-// worktrees, and an entry stays fresh for FRESH_MS); `cache`, checkoutsOf's.
+// worktrees, and an entry stays fresh for FRESH_MS); `cache`, checkoutsOf's; `take`, whether to take new comments
+// (not while a delivery is still entering: they wait in the file and go with the next one); `quiet`, folders whose
+// comments are not entering (deliver), left listed as stopped.
 export async function poll(
   $: EngineInterface,
   me: Me,
@@ -95,7 +126,12 @@ export async function poll(
   reg: string | undefined,
   now: number,
   wasAdopted: readonly string[] = [],
-  { beat = true, cache }: { beat?: boolean; cache?: Map<string, string> } = {},
+  {
+    beat = true,
+    cache,
+    take = true,
+    quiet = new Set<string>(),
+  }: { beat?: boolean; cache?: Map<string, string>; take?: boolean; quiet?: ReadonlySet<string> } = {},
 ): Promise<Poll> {
   const isOwner = await owns($, me, dir)
   const adopted: string[] = []
@@ -107,17 +143,19 @@ export async function poll(
     // 2026-12-02) is not read twice, or every comment would be sent twice.
     const files = new Set<string>()
     for (const folder of [dir, ...adopted]) {
-      if (reg && (beat || !wasAdopted.includes(folder) || folder === dir)) {
+      if (reg && !quiet.has(folder) && (beat || !wasAdopted.includes(folder) || folder === dir)) {
         // A folder newly read is listed at once; the session's own folder too, cheap and the one that matters most.
         await heartbeat($, reg, me, folder, now).catch(() => undefined)
       }
+      if (!take) continue
       const real = (await $.fs.stat(`${folder}/${FILE}`, { resolve: true }).catch(() => null))?.realPath ?? `${folder}/${FILE}`
       if (files.has(real)) continue
       files.add(real)
       // No file yet reads as empty, so the folder's position starts at 0 and the comment that creates the file is
       // sent. Before 0.5.0 a missing file left no position, and the first comment ever was taken as old and skipped.
       const file = await $.fs.read(`${folder}/${FILE}`).catch(() => '')
-      const comments = await takeNew($, me, folder, String(file))
+      const held = ((await $.store.get(heldKey(folder))) as Comment[] | undefined) ?? []
+      const comments = [...held, ...(await takeNew($, me, folder, String(file)))]
       if (comments.length) batches.push({ folder, comments })
     }
   } else {
@@ -130,13 +168,22 @@ export async function poll(
 
 // The overlay in the app, copied from templates/nextjs. Plugin updates never touch the app's copy, so the plugin
 // compares the copy's marker line with its own template's.
-// ponytail: Next.js at the folder's root only (app/); a src/app layout is neither old nor missing, so no warning.
-export const OVERLAY_FILES = ['app/dev-comments.tsx', 'app/api/dev/comments/route.ts']
+// The template's paths, under its app/; in the app they go under its App Router folder, app/ or src/app/ (appDirOf).
+export const OVERLAY_FILES = ['app/dev-comments.tsx', 'app/api/dev/comments/route.ts'] as const
+// Where Next.js reads the App Router: app/ at the folder's root, else src/app/ (app/ wins when both exist). Before
+// 0.5.2 only app/ was checked, so on 2026-12-10 makeio-website (src/app) showed green with no Comment button at all.
+export const APP_DIRS = ['app', 'src/app'] as const
+export type AppDir = (typeof APP_DIRS)[number]
+export const inApp = (appDir: AppDir, file: string) => file.replace(/^app\//, `${appDir}/`)
+export async function appDirOf($: EngineInterface, dir: string): Promise<AppDir | null> {
+  for (const appDir of APP_DIRS) if ((await $.fs.stat(`${dir}/${appDir}`).catch(() => null))?.kind === 'dir') return appDir
+  return null
+}
 export const overlayOf = (text: string) => /Comment Mod overlay (\d+\.\d+\.\d+)/.exec(text)?.[1]
 // Old: the folder has an overlay and its marker (none before 0.4.1) is not the template's. No overlay is not old.
 export const isOld = (app: string | null, template: string | undefined) =>
   typeof app === 'string' && overlayOf(app) !== template
-// Missing: a Next.js App Router app (`next` in package.json, `app/` at the folder's root) with no overlay, so its
+// Missing: a Next.js App Router app (`next` in package.json, an app/ or src/app/ folder) with no overlay, so its
 // pages have no Comment button. On 2026-12-03 HROS had none while the status stayed green, because only an existing
 // copy was ever checked.
 export const isMissing = (pkg: string | null, hasAppDir: boolean, app: string | null) => {
@@ -150,11 +197,11 @@ export const isMissing = (pkg: string | null, hasAppDir: boolean, app: string | 
 }
 // What Add overlay asks Claude to do: the two files are a copy, but mounting it means editing the app's root layouts,
 // which only Claude can do well (an app can have several, as HROS has three).
-export const addOverlayPrompt = (root: string, dir: string) =>
+export const addOverlayPrompt = (root: string, dir: string, appDir: AppDir = 'app') =>
   `Add the Claude Browser Comment Mod overlay to the app in ${dir}, so its pages get the Comment button: copy ` +
-  `${root}/templates/nextjs/app/dev-comments.tsx to ${dir}/app/dev-comments.tsx and ` +
-  `${root}/templates/nextjs/app/api/dev/comments/route.ts to ${dir}/app/api/dev/comments/route.ts, then in every root ` +
-  `layout (each app/**/layout.tsx with its own <body>) import DevComments from "@/app/dev-comments" (or a relative path) ` +
+  `${root}/templates/nextjs/app/dev-comments.tsx to ${dir}/${appDir}/dev-comments.tsx and ` +
+  `${root}/templates/nextjs/app/api/dev/comments/route.ts to ${dir}/${appDir}/api/dev/comments/route.ts, then in every root ` +
+  `layout (each ${appDir}/**/layout.tsx with its own <body>) import DevComments from it (a relative path) ` +
   `and mount {process.env.NODE_ENV === "development" && <DevComments />} inside <body>. Keep .scratch/ git-ignored. ` +
   `Then check the Comment button shows on a page of the running dev server. See ${root}/README.md, "Add the overlay to a Next.js app".`
 
@@ -167,16 +214,29 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 // The dot is an emoji: the desktop draws a chip nested in another plugin's hint as a grey pill, dropping Text colours,
 // and an emoji keeps its own.
 // No version on a green or red chip, to keep the line short: the details row carries it.
-export const statusFor = (isOwner: boolean, isOverlayOld = false, version = '?', unheard = 0, isOverlayMissing = false) =>
-  unheard
+// Above all of them, red while comments this session took do not enter it (deliver): the route refuses new ones then.
+export const statusFor = (
+  isOwner: boolean,
+  isOverlayOld = false,
+  version = '?',
+  unheard = 0,
+  isOverlayMissing = false,
+  isFailing = false,
+) =>
+  isFailing
+    ? '🔴 Comment-mod · not delivering'
+    : unheard
     ? `🔴 Comment-mod · ${plural(unheard, 'dev server')} unheard`
     : isOverlayMissing
       ? '🟡 Comment-mod · no overlay'
       : isOverlayOld
         ? `🟡 Comment-mod v${version} · overlay old`
         : `${isOwner ? '🟢' : '🔴'} Comment-mod`
-export const colorFor = (isOwner: boolean, isOverlayOld = false, unheard = 0, isOverlayMissing = false) =>
-  unheard ? 'error' : isOverlayMissing || isOverlayOld ? 'warning' : isOwner ? 'success' : 'error'
+export const colorFor = (isOwner: boolean, isOverlayOld = false, unheard = 0, isOverlayMissing = false, isFailing = false) =>
+  isFailing || unheard ? 'error' : isOverlayMissing || isOverlayOld ? 'warning' : isOwner ? 'success' : 'error'
+// One line per folder whose comments are not entering the session, with why.
+export const failingFor = (folder: string, why: string) =>
+  `Comments from ${nameOf(folder)} did not reach Claude (${why}). Trying again every 2 seconds; until then the page refuses new ones.`
 export const missingFor = (dir: string) =>
   `${nameOf(dir)} is a Next.js app with no comment overlay, so its pages have no Comment button.`
 const nameOf = (path: string) => path.replace(/\/+$/, '').split('/').pop() ?? path
@@ -199,21 +259,25 @@ type View = {
   isOwner?: boolean
   adopted: string[]
   unheard: Server[]
+  // Folder → why its comments did not enter the session (deliver), while they are held.
+  failing: Record<string, string>
   isOverlayOld?: boolean
   isOverlayMissing?: boolean
+  appDir?: AppDir
   isOpen?: boolean
 }
 
 function show($: EngineInterface, view: View, next: Omit<View, 'isOpen'>): void {
-  const was = JSON.stringify([view.isOwner, view.adopted, view.unheard.map(s => s.cwd), view.isOverlayOld, view.isOverlayMissing])
-  const now = JSON.stringify([next.isOwner, next.adopted, next.unheard.map(s => s.cwd), next.isOverlayOld, next.isOverlayMissing])
+  const was = JSON.stringify([view.isOwner, view.adopted, view.unheard.map(s => s.cwd), view.isOverlayOld, view.isOverlayMissing, view.failing])
+  const now = JSON.stringify([next.isOwner, next.adopted, next.unheard.map(s => s.cwd), next.isOverlayOld, next.isOverlayMissing, next.failing])
   Object.assign(view, next)
   if (was !== now) $.ui.invalidate('ui.render')
 }
 
 // The row's Update overlay: copies the plugin's templates over the app's overlay files, and nothing else.
-export async function updateOverlay($: EngineInterface, root: string, dir: string): Promise<void> {
-  for (const file of OVERLAY_FILES) await $.fs.write(`${dir}/${file}`, await $.fs.read(`${root}/templates/nextjs/${file}`))
+export async function updateOverlay($: EngineInterface, root: string, dir: string, appDir: AppDir = 'app'): Promise<void> {
+  for (const file of OVERLAY_FILES)
+    await $.fs.write(`${dir}/${inApp(appDir, file)}`, await $.fs.read(`${root}/templates/nextjs/${file}`))
 }
 
 function setOpen($: EngineInterface, view: View, isOpen: boolean): void {
@@ -231,7 +295,9 @@ export const register: Register = on => {
   let me: Me | undefined
   let folder: string | undefined
   let reg: string | undefined
-  const view: View = { adopted: [], unheard: [] }
+  const view: View = { adopted: [], unheard: [], failing: {} }
+  // Whether comments are being handed over now (deliver): the next ones wait in the file until they have entered.
+  let isDelivering = false
   let version = '?'
   let overlay: string | undefined
 
@@ -266,21 +332,48 @@ export const register: Register = on => {
       if (left && left !== dir && reg) await silence($, reg, me, left).catch(() => undefined)
       if (!dir) return
       // The other checkouts' entries every third tick (6s), well inside FRESH_MS.
-      const result = await poll($, me, dir, reg, await $.clock.now(), view.adopted, { beat: ticks++ % 3 === 0, cache })
-      const app = await $.fs.read(`${dir}/${OVERLAY_FILES[0]}`).catch(() => null)
-      const pkg = app === null ? await $.fs.read(`${dir}/package.json`).catch(() => null) : null
-      const hasAppDir = app === null && (await $.fs.stat(`${dir}/app`).catch(() => null))?.kind === 'dir'
+      const result = await poll($, me, dir, reg, await $.clock.now(), view.adopted, {
+        beat: ticks++ % 3 === 0,
+        cache,
+        take: !isDelivering,
+        quiet: new Set(Object.keys(view.failing)),
+      })
+      const appDir = await appDirOf($, dir)
+      const app = appDir ? await $.fs.read(`${dir}/${inApp(appDir, OVERLAY_FILES[0])}`).catch(() => null) : null
+      const pkg = appDir && app === null ? await $.fs.read(`${dir}/package.json`).catch(() => null) : null
+      const hasAppDir = appDir !== null
+      // A folder this session no longer reads is no longer its to report.
+      const reading = new Set([dir, ...result.adopted])
+      const failing = Object.fromEntries(Object.entries(view.failing).filter(([f]) => result.isOwner && reading.has(f)))
       show($, view, {
         ...result,
+        failing,
+        appDir: appDir ?? undefined,
         isOverlayOld: isOld(app, overlay),
         isOverlayMissing: isMissing(pkg === null ? null : String(pkg), hasAppDir, app),
       })
+      if (!result.batches.length) return
 
-      for (const { folder: from, comments } of result.batches) {
-        const n = comments.length
-        $.ui.toast(`${plural(n, 'preview comment')} sent to Claude${from === dir ? '' : ` from ${nameOf(from)}`}`)
-        await $.prompt.submit({ text: promptFor(comments, from, from !== dir) })
-      }
+      // Not awaited by the tick: a prompt entering a running turn resolves only after the tool calls under way, and
+      // the ticks go on listing this session for the route meanwhile.
+      isDelivering = true
+      const session = me
+      void (async () => {
+        for (const batch of result.batches) {
+          const { folder: from, comments } = batch
+          const why = await deliver($, session, reg, batch, from !== dir)
+          const n = plural(comments.length, 'preview comment')
+          const was = view.failing[from]
+          const { [from]: _, ...rest } = view.failing
+          show($, view, { ...view, failing: why === undefined ? rest : { ...rest, [from]: why } })
+          if (why === undefined) $.ui.toast(`${n} sent to Claude${from === dir ? '' : ` from ${nameOf(from)}`}`)
+          else if (was === undefined) $.ui.toast(`${n} did not reach Claude (${why}): trying again`)
+        }
+      })()
+        .catch(() => undefined)
+        .finally(() => {
+          isDelivering = false
+        })
     })
 
     return next(e)
@@ -293,7 +386,9 @@ export const register: Register = on => {
     if (e.args.trim() === 'here') await takeHere($, me, view, dir)
     const isOwner = await owns($, me, dir)
     const also = isOwner && view.adopted.length ? ` Also from ${view.adopted.map(f => `${f}/${FILE}`).join(', ')}.` : ''
-    const unheard = view.unheard.map(s => `\n${unheardFor(s)}`).join('')
+    const unheard =
+      Object.entries(view.failing).map(([f, why]) => `\n${failingFor(f, why)}`).join('') +
+      view.unheard.map(s => `\n${unheardFor(s)}`).join('')
     const missing = view.isOverlayMissing ? `\n${missingFor(dir)} Open the status's details and press Add overlay.` : ''
     return {
       text:
@@ -315,13 +410,14 @@ export const register: Register = on => {
     if (isOwner === undefined) return engine
     const { Box, Button, Text } = $.ui.resolve(e)
     const unheard = view.unheard.length
+    const isFailing = Object.keys(view.failing).length > 0
     return (
       <Box flexDirection="row" gap={2}>
         {engine}
         {/* No `label`: given one, the desktop draws it plain, in place of the coloured Text. */}
         <Button key="comment-mod" plain onPress={() => setOpen($, view, !view.isOpen)}>
-          <Text color={colorFor(isOwner, view.isOverlayOld, unheard, view.isOverlayMissing)}>
-            {statusFor(isOwner, view.isOverlayOld, version, unheard, view.isOverlayMissing)}
+          <Text color={colorFor(isOwner, view.isOverlayOld, unheard, view.isOverlayMissing, isFailing)}>
+            {statusFor(isOwner, view.isOverlayOld, version, unheard, view.isOverlayMissing, isFailing)}
           </Text>
         </Button>
       </Box>
@@ -347,9 +443,10 @@ export const register: Register = on => {
               onPress={async () => {
                 const dir = folder
                 if (!dir) return
-                await updateOverlay($, $.plugin.root, dir)
+                const appDir = view.appDir ?? 'app'
+                await updateOverlay($, $.plugin.root, dir, appDir)
                 show($, view, { ...view, isOverlayOld: false })
-                $.ui.toast(`Overlay updated to ${overlay ?? version}: ${OVERLAY_FILES.join(', ')}`)
+                $.ui.toast(`Overlay updated to ${overlay ?? version}: ${OVERLAY_FILES.map(f => inApp(appDir, f)).join(', ')}`)
               }}
             />
           ) : null}
@@ -369,11 +466,17 @@ export const register: Register = on => {
                 const dir = folder
                 if (!dir) return
                 setOpen($, view, false)
-                await $.prompt.submit({ text: addOverlayPrompt($.plugin.root, dir) })
+                await $.prompt.submit({ text: addOverlayPrompt($.plugin.root, dir, view.appDir) })
               }}
             />
           </Box>
         ) : null}
+        {Object.entries(view.failing).map(([f, why]) => (
+          <Box key={`failing-${f}`} flexDirection="row" gap={1}>
+            <Text color="error">●</Text>
+            <Text>{failingFor(f, why)}</Text>
+          </Box>
+        ))}
         {view.unheard.map(s => (
           <Box key={`unheard-${s.cwd}`} flexDirection="row" gap={1}>
             <Text color="error">●</Text>

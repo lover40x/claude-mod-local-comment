@@ -4,9 +4,13 @@ import { expect, test } from 'claude-code/testing'
 import { promptFor, take } from './comments'
 import {
   addOverlayPrompt,
+  appDirOf,
   claim,
   colorFor,
+  deliver,
   detailFor,
+  failingFor,
+  inApp,
   isMissing,
   isOld,
   missingFor,
@@ -189,7 +193,7 @@ test('a Next.js app with app/ and no overlay is missing one; anything else is no
   expect(isMissing(next, true, null)).toBe(true)
   expect(isMissing(JSON.stringify({ devDependencies: { next: '16' } }), true, null)).toBe(true)
   expect(isMissing(next, true, '// Claude Browser Comment Mod overlay 0.5.0')).toBe(false) // has one
-  expect(isMissing(next, false, null)).toBe(false) // src/app or pages/: not checked
+  expect(isMissing(next, false, null)).toBe(false) // pages/ only: no App Router
   expect(isMissing(JSON.stringify({ dependencies: { vite: '7' } }), true, null)).toBe(false) // not Next.js
   expect(isMissing(null, true, null)).toBe(false) // no package.json
   expect(isMissing('{ not json', true, null)).toBe(false)
@@ -206,6 +210,20 @@ test('a missing overlay is yellow, under an unheard server and above an old over
   const prompt = addOverlayPrompt('/plugin', '/Users/me/HROS')
   expect(prompt).toContain('/plugin/templates/nextjs/app/dev-comments.tsx to /Users/me/HROS/app/dev-comments.tsx')
   expect(prompt).toContain('every root layout')
+  const src = addOverlayPrompt('/plugin', '/Users/me/site', 'src/app')
+  expect(src).toContain('to /Users/me/site/src/app/dev-comments.tsx and')
+  expect(src).toContain('to /Users/me/site/src/app/api/dev/comments/route.ts')
+  expect(src).toContain('each src/app/**/layout.tsx')
+})
+
+test('the App Router folder is app/, else src/app/; app/ wins when both exist', async () => {
+  const at = (...dirs: string[]) =>
+    ({ fs: { stat: async (p: string) => (dirs.some(d => p === `/repo/${d}`) ? { kind: 'dir' } : Promise.reject(new Error('ENOENT'))) } }) as unknown as EngineInterface
+  expect(await appDirOf(at('app'), '/repo')).toBe('app')
+  expect(await appDirOf(at('src/app'), '/repo')).toBe('src/app')
+  expect(await appDirOf(at('app', 'src/app'), '/repo')).toBe('app')
+  expect(await appDirOf(at(), '/repo')).toBe(null)
+  expect(inApp('src/app', 'app/api/dev/comments/route.ts')).toBe('src/app/api/dev/comments/route.ts')
 })
 
 test('Update overlay copies the two template files over the app, and the copy is then current', async () => {
@@ -221,6 +239,9 @@ test('Update overlay copies the two template files over the app, and the copy is
   await updateOverlay({ fs } as unknown as EngineInterface, '/plugin', '/repo')
   expect(isOld(files.get('/repo/app/dev-comments.tsx') ?? null, '0.4.1')).toBe(false)
   expect(files.get('/repo/app/api/dev/comments/route.ts')).toBe('// route')
+  await updateOverlay({ fs } as unknown as EngineInterface, '/plugin', '/site', 'src/app')
+  expect(files.get('/site/src/app/dev-comments.tsx')).toBe('// Claude Browser Comment Mod overlay 0.4.1')
+  expect(files.get('/site/src/app/api/dev/comments/route.ts')).toBe('// route')
 })
 
 // A file system over a map, for the checks below: folders are the prefixes of the files' paths.
@@ -369,4 +390,88 @@ test('between beats only the folder newly read and the session\'s own are listed
   await poll($, me, '/repo', REG, 3, p.adopted, { beat: false })
   expect(JSON.parse(files.get(`${REG}/listening/${entryName('/repo')}`)!).at).toBe(3)
   expect(JSON.parse(files.get(`${REG}/listening/${entryName('/scratch/pr-219')}`)!).at).toBe(1)
+})
+
+// 2026-12-13: the comment was taken from the file and submitted while Claude was mid-task. A plugin's prompt waits for
+// the session to be idle unless sent with `wait: false`, so it sat in the queue behind a long turn, the dot green.
+const submitting = (answer: (text: string) => Promise<{ text: string; drop?: string }>) => {
+  const sent: { text: string; wait?: boolean }[] = []
+  const prompt = {
+    submit: async (args: { text: string; wait?: boolean }) => (sent.push(args), answer(args.text)),
+  }
+  return { sent, prompt }
+}
+
+test('comments enter the running turn (wait: false), not a queue that waits for the session to be idle', async () => {
+  const { files, $: base } = withDisk({ '/app/package.json': '{}' })
+  const { sent, prompt } = submitting(async text => ({ text }))
+  const $ = { ...base, prompt } as unknown as EngineInterface
+  const me = { session: 's', startedAt: 1 }
+  await poll($, me, '/app', REG, 1)
+  files.set('/app/.scratch/preview-comments.jsonl', line('mock role goes by the profile picture'))
+  const [batch] = (await poll($, me, '/app', REG, 3)).batches
+  expect(await deliver($, me, REG, batch!, false)).toBe(undefined)
+  expect(sent.length).toBe(1)
+  expect(sent[0]!.wait).toBe(false)
+  expect(sent[0]!.text).toContain('mock role goes by the profile picture')
+  // Delivered once: the next tick has nothing.
+  expect((await poll($, me, '/app', REG, 5)).batches).toEqual([])
+})
+
+test('a comment that does not enter is held and sent again, and meanwhile the route is told to refuse', async () => {
+  const { files, $: base } = withDisk({ '/app/package.json': '{}' })
+  let isDown = true
+  const { sent, prompt } = submitting(async text => (isDown ? Promise.reject(new Error('session busy')) : { text }))
+  const $ = { ...base, prompt } as unknown as EngineInterface
+  const me = { session: 's', startedAt: 1 }
+  const entry = () => JSON.parse(files.get(`${REG}/listening/${entryName('/app')}`)!).at
+  await poll($, me, '/app', REG, 1)
+  files.set('/app/.scratch/preview-comments.jsonl', line('first'))
+
+  const [batch] = (await poll($, me, '/app', REG, 3)).batches
+  expect(await deliver($, me, REG, batch!, false)).toBe('session busy')
+  // Listed as stopped: the route refuses a comment that would not arrive either, and the dot turns red.
+  expect(entry()).toBe(0)
+  const quiet = new Set(['/app'])
+  files.set('/app/.scratch/preview-comments.jsonl', line('first') + line('second'))
+  let p = await poll($, me, '/app', REG, 5, [], { quiet })
+  expect(entry()).toBe(0)
+  // The held comment comes first, with the file's new line.
+  expect(p.batches[0]!.comments.map(c => c.comment)).toEqual(['first', 'second'])
+  expect(await deliver($, me, REG, p.batches[0]!, false)).toBe('session busy')
+
+  isDown = false
+  p = await poll($, me, '/app', REG, 7, [], { quiet })
+  expect(await deliver($, me, REG, p.batches[0]!, false)).toBe(undefined)
+  expect(sent.at(-1)!.text).toContain('first')
+  expect(sent.at(-1)!.text).toContain('second')
+  // Entered: nothing held, and listed again on the next tick.
+  p = await poll($, me, '/app', REG, 9)
+  expect(p.batches).toEqual([])
+  expect(entry()).toBe(9)
+})
+
+test("a prompt another plugin's hook drops counts as not delivered", async () => {
+  const { $: base } = withDisk({ '/app/package.json': '{}' })
+  const { prompt } = submitting(async text => ({ text, drop: 'no prompts from plugins' }))
+  const $ = { ...base, prompt } as unknown as EngineInterface
+  const me = { session: 's', startedAt: 1 }
+  const batch = { folder: '/app', comments: take(line('x'), 0).fresh }
+  expect(await deliver($, me, REG, batch, false)).toBe('refused: no prompts from plugins')
+  expect(await $.store.get('held:/app')).toEqual(batch.comments)
+})
+
+test('while a delivery is entering, new lines wait in the file and are taken after it', async () => {
+  const { files, $ } = withDisk({ '/app/package.json': '{}' })
+  const me = { session: 's', startedAt: 1 }
+  await poll($, me, '/app', REG, 1)
+  files.set('/app/.scratch/preview-comments.jsonl', line('a'))
+  expect((await poll($, me, '/app', REG, 3, [], { take: false })).batches).toEqual([])
+  expect((await poll($, me, '/app', REG, 5)).batches[0]!.comments.map(c => c.comment)).toEqual(['a'])
+})
+
+test('comments that do not reach Claude turn the status red, above everything else', () => {
+  expect(statusFor(true, true, '0.5.3', 2, true, true)).toBe('🔴 Comment-mod · not delivering')
+  expect(colorFor(true, false, 0, false, true)).toBe('error')
+  expect(failingFor('/Users/me/PlayerboxOS', 'session busy')).toContain('PlayerboxOS did not reach Claude (session busy)')
 })
