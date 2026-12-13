@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 // it anywhere, and it stays there for this origin (localStorage). A drag is not a click; its tooltip says the rest.
 // The dot on the chip says whether a Claude session reads this server's comments (green) or none does (red:
 // the route refuses them, and the comment stays in the box), checked every 5 seconds while the page is shown.
-// Claude Browser Comment Mod overlay 0.6.0: the plugin compares this line with its own template's and offers
+// Claude Browser Comment Mod overlay 0.6.1: the plugin compares this line with its own template's and offers
 // Update overlay when they differ. Change it with every change to this file or the route.
 
 type Target = { el: Element; rect: DOMRect };
@@ -65,6 +65,12 @@ const within = ({ x, y }: Spot): Spot => ({
 export default function DevComments() {
   const [isOn, setIsOn] = useState(false);
   const [hover, setHover] = useState<DOMRect | null>(null);
+  // On touch (a phone, or the browser's device emulation) there is no hover: the first tap, or a finger slid over the
+  // page, outlines an element (armed), and a tap on that same element picks it. Before 0.6.1 a tap picked at once,
+  // with no outline first.
+  const [armed, setArmed] = useState<DOMRect | null>(null);
+  const armedEl = useRef<Element | null>(null);
+  const isTouch = useRef(false);
   const [target, setTarget] = useState<Target | null>(null);
   const [draft, setDraft] = useState("");
   const [note, setNote] = useState("");
@@ -94,6 +100,8 @@ export default function DevComments() {
     setIsOn((on) => !on);
     close();
     setHover(null);
+    setArmed(null);
+    armedEl.current = null;
   };
 
   useEffect(() => {
@@ -179,15 +187,41 @@ export default function DevComments() {
     };
     // While picking, a press only picks: a popup's press-outside, a link or a button under it doesn't act on it.
     const press = (e: Event) => {
+      if (e.type === "pointerdown") isTouch.current = (e as PointerEvent).pointerType !== "mouse";
       if (!isOurs(e.target)) e.stopPropagation();
+    };
+    const arm = (el: Element) => {
+      armedEl.current = el;
+      setArmed(el.getBoundingClientRect());
+      setHover(null);
+    };
+    const under = (e: TouchEvent) => {
+      const t = e.touches[0];
+      const el = t && document.elementFromPoint(t.clientX, t.clientY);
+      return el && !isOurs(el) ? el : null;
+    };
+    // A finger down outlines what it is on; a finger sliding arms what it ends on (no click follows a slide).
+    const touchStart = (e: TouchEvent) => {
+      const el = target ? null : under(e);
+      if (el) setHover(el.getBoundingClientRect());
+    };
+    const touchMove = (e: TouchEvent) => {
+      const el = target ? null : under(e);
+      if (el) arm(el);
     };
     const click = (e: MouseEvent) => {
       if (isOurs(e.target) || !(e.target instanceof Element)) return;
       e.preventDefault();
       e.stopPropagation();
+      const kind = (e as PointerEvent).pointerType;
+      if ((kind ? kind !== "mouse" : isTouch.current) && armedEl.current !== e.target) return arm(e.target);
+      armedEl.current = null;
+      setArmed(null);
       setTarget({ el: e.target, rect: e.target.getBoundingClientRect() });
       setHover(null);
     };
+    // The armed outline follows its element when the page scrolls.
+    const scroll = () => armedEl.current && setArmed(armedEl.current.getBoundingClientRect());
     // Escape stops commenting and leaves a popup under the overlay open.
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -197,11 +231,17 @@ export default function DevComments() {
     };
     const presses = ["pointerdown", "mousedown", "pointerup", "mouseup"] as const;
     window.addEventListener("mousemove", move, true);
+    window.addEventListener("touchstart", touchStart, { capture: true, passive: true });
+    window.addEventListener("touchmove", touchMove, { capture: true, passive: true });
+    window.addEventListener("scroll", scroll, { capture: true, passive: true });
     for (const type of presses) window.addEventListener(type, press, true);
     window.addEventListener("click", click, true);
     window.addEventListener("keydown", key, true);
     return () => {
       window.removeEventListener("mousemove", move, true);
+      window.removeEventListener("touchstart", touchStart, true);
+      window.removeEventListener("touchmove", touchMove, true);
+      window.removeEventListener("scroll", scroll, true);
       for (const type of presses) window.removeEventListener(type, press, true);
       window.removeEventListener("click", click, true);
       window.removeEventListener("keydown", key, true);
@@ -262,6 +302,21 @@ export default function DevComments() {
   return (
     <div data-dev-comments style={{ font: "13px system-ui, sans-serif", pointerEvents: "auto" }}>
       {isOn && hover && <div style={outline(hover, "#f97316")} />}
+      {isOn && !target && armed && (
+        <>
+          <div style={outline(armed, "#f97316")} />
+          <div
+            style={{
+              position: "fixed", zIndex: 99999, pointerEvents: "none", whiteSpace: "nowrap",
+              left: Math.max(EDGE, Math.min(armed.left, innerWidth - 150)),
+              top: armed.top > 30 ? armed.top - 28 : Math.min(armed.bottom + 6, innerHeight - 30),
+              padding: "3px 8px", borderRadius: 6, fontSize: 12, color: "#fff", background: "#f97316",
+            }}
+          >
+            Tap again to comment
+          </div>
+        </>
+      )}
       {target && <div style={outline(target.rect, "#2563eb")} />}
       {target && (
         <div

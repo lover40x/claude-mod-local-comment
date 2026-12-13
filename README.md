@@ -16,6 +16,9 @@ Two halves:
   where comments go are in its tooltip), and you can drag it anywhere: it stays where you left it, per origin, kept
   inside the window, and a drag never toggles comment mode or picks an element. Before, a wide pill fixed to the
   bottom-right corner covered the UI being checked.
+  On touch (a phone, or the browser's device emulation), where nothing hovers, the first tap outlines an element
+  with "Tap again to comment" and a second tap on it opens the comment box; sliding a finger outlines what it ends on
+  (from 0.6.1; before, a tap picked at once with no outline).
 
 A comment either reaches a Claude session or is refused where you wrote it. It is never written somewhere no session
 reads (see [Where comments go](#where-comments-go)).
@@ -117,9 +120,9 @@ started with, and one from before 0.3.0 still sends every folder's comments to w
 ## Keeping the overlay current
 
 Updating the plugin never changes the overlay copied into an app. From 0.4.1 the template's
-`app/dev-comments.tsx` carries a marker line (now `Claude Browser Comment Mod overlay 0.6.0`), and the plugin compares
+`app/dev-comments.tsx` carries a marker line (now `Claude Browser Comment Mod overlay 0.6.1`), and the plugin compares
 the app's copy with its own template's. When they differ (a copy from before 0.4.1 has no marker), the status reads
-`🟡 Comment-mod v0.6.0 · overlay old`; click it, then **Update overlay**, which copies `templates/nextjs/`'s two files
+`🟡 Comment-mod v0.6.1 · overlay old`; click it, then **Update overlay**, which copies `templates/nextjs/`'s two files
 over the app's `dev-comments.tsx` and `api/dev/comments/route.ts`, and nothing else. A local edit to those
 two files is replaced, so keep app-specific changes out of them. The app's App Router folder is checked: `app/` at the
 folder's root, else `src/app/` (from 0.5.2). Change the marker with every change to either template file.
