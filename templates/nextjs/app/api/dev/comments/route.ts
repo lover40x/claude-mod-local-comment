@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { sep } from "node:path";
 
 // Dev only: the comment overlay (app/dev-comments.tsx) posts here, and the Claude Browser Comment Mod plugin reads the file and
-// hands each new line to Claude. Gone outside `next dev`. Claude Browser Comment Mod overlay 0.5.0 (see dev-comments.tsx).
+// hands each new line to Claude. Gone outside `next dev`. Claude Browser Comment Mod overlay 0.6.1 (see dev-comments.tsx).
 // The overlay sends a form: the comment's fields, and an `image` file for each reference picture attached. Each is
 // saved under .scratch/preview-comments/ and named on the line, where the plugin points Claude at it.
 //

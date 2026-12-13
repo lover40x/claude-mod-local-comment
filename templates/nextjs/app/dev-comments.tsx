@@ -5,9 +5,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 // Dev only (app/layout.tsx mounts it under `next dev`): click any element, write a comment, and it lands in
 // .scratch/preview-comments.jsonl through /api/dev/comments, where the Claude Browser Comment Mod plugin hands it to Claude.
 // Reference images go with it: Attach, paste into the box, or drop onto it.
-// The dot on the Comment button says whether a Claude session reads this server's comments (green) or none does (red:
+// The Comment button is a small round chip (from 0.6.0; a wide pill before, which covered the UI being checked): drag
+// it anywhere, and it stays there for this origin (localStorage). A drag is not a click; its tooltip says the rest.
+// The dot on the chip says whether a Claude session reads this server's comments (green) or none does (red:
 // the route refuses them, and the comment stays in the box), checked every 5 seconds while the page is shown.
-// Claude Browser Comment Mod overlay 0.5.0: the plugin compares this line with its own template's and offers
+// Claude Browser Comment Mod overlay 0.6.1: the plugin compares this line with its own template's and offers
 // Update overlay when they differ. Change it with every change to this file or the route.
 
 type Target = { el: Element; rect: DOMRect };
@@ -44,9 +46,31 @@ const GUARDED = ["pointerdown", "mousedown", "touchstart", "focusin", "focusout"
 // Cmd+Shift+E (Ctrl+Shift+E off a Mac) turns comment mode on and off, even while a field has focus.
 const isToggleKey = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.code === "KeyE";
 
+// The chip: its size, its gap to the window's edges, and where a drag left it (top-left, in px; null: the bottom-right
+// corner). A press that moves less than DRAG_PX is a click.
+const CHIP = 32;
+const EDGE = 8;
+const DRAG_PX = 4;
+const SPOT_KEY = "dev-comments:chip";
+type Spot = { x: number; y: number };
+type Grab = { id: number; x: number; y: number; dx: number; dy: number; isMoving: boolean };
+const isSpot = (v: unknown): v is Spot =>
+  !!v && typeof (v as Spot).x === "number" && typeof (v as Spot).y === "number";
+// Inside the window, as it is now (a smaller window pulls the chip back in).
+const within = ({ x, y }: Spot): Spot => ({
+  x: Math.max(EDGE, Math.min(x, innerWidth - CHIP - EDGE)),
+  y: Math.max(EDGE, Math.min(y, innerHeight - CHIP - EDGE)),
+});
+
 export default function DevComments() {
   const [isOn, setIsOn] = useState(false);
   const [hover, setHover] = useState<DOMRect | null>(null);
+  // On touch (a phone, or the browser's device emulation) there is no hover: the first tap, or a finger slid over the
+  // page, outlines an element (armed), and a tap on that same element picks it. Before 0.6.1 a tap picked at once,
+  // with no outline first.
+  const [armed, setArmed] = useState<DOMRect | null>(null);
+  const armedEl = useRef<Element | null>(null);
+  const isTouch = useRef(false);
   const [target, setTarget] = useState<Target | null>(null);
   const [draft, setDraft] = useState("");
   const [note, setNote] = useState("");
@@ -57,6 +81,11 @@ export default function DevComments() {
   const [keys, setKeys] = useState({ toggle: "", send: "" });
   const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  // Read after mount, as the server has no localStorage.
+  const [spot, setSpot] = useState<Spot | null>(null);
+  const chip = useRef<HTMLButtonElement>(null);
+  const grab = useRef<Grab | null>(null);
+  const wasDragged = useRef(false);
 
   const previews = useMemo(() => images.map((f) => URL.createObjectURL(f)), [images]);
   useEffect(() => () => previews.forEach((url) => URL.revokeObjectURL(url)), [previews]);
@@ -71,6 +100,8 @@ export default function DevComments() {
     setIsOn((on) => !on);
     close();
     setHover(null);
+    setArmed(null);
+    armedEl.current = null;
   };
 
   useEffect(() => {
@@ -94,6 +125,60 @@ export default function DevComments() {
     };
   }, []);
 
+  // Dragging the chip. Native listeners on window: the guard above stops our own presses at the window, before
+  // React's handlers would see them. The pointer is captured once the press moves, so the click that follows the
+  // release lands on the chip (never on the page under it), where wasDragged swallows it.
+  useEffect(() => {
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(SPOT_KEY) ?? "null");
+      if (isSpot(saved)) setSpot(within(saved));
+    } catch {}
+    const down = (e: PointerEvent) => {
+      const el = chip.current;
+      if (!el || e.button !== 0 || !(e.target instanceof Node) || !el.contains(e.target)) return;
+      const r = el.getBoundingClientRect();
+      wasDragged.current = false;
+      grab.current = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: e.clientX - r.left, dy: e.clientY - r.top, isMoving: false };
+    };
+    const spotOf = (g: Grab, e: PointerEvent) => within({ x: e.clientX - g.dx, y: e.clientY - g.dy });
+    const move = (e: PointerEvent) => {
+      const g = grab.current;
+      if (!g || e.pointerId !== g.id) return;
+      if (!g.isMoving) {
+        if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < DRAG_PX) return;
+        g.isMoving = true;
+        chip.current?.setPointerCapture(e.pointerId);
+      }
+      e.preventDefault();
+      setSpot(spotOf(g, e));
+    };
+    const up = (e: PointerEvent) => {
+      const g = grab.current;
+      if (!g || e.pointerId !== g.id) return;
+      grab.current = null;
+      if (!g.isMoving) return;
+      wasDragged.current = true;
+      const at = spotOf(g, e);
+      setSpot(at);
+      try {
+        localStorage.setItem(SPOT_KEY, JSON.stringify(at));
+      } catch {}
+    };
+    const fit = () => setSpot((s) => s && within(s));
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    window.addEventListener("resize", fit);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("resize", fit);
+    };
+  }, []);
+
   useEffect(() => {
     if (!isOn) return;
     const move = (e: MouseEvent) => {
@@ -102,15 +187,41 @@ export default function DevComments() {
     };
     // While picking, a press only picks: a popup's press-outside, a link or a button under it doesn't act on it.
     const press = (e: Event) => {
+      if (e.type === "pointerdown") isTouch.current = (e as PointerEvent).pointerType !== "mouse";
       if (!isOurs(e.target)) e.stopPropagation();
+    };
+    const arm = (el: Element) => {
+      armedEl.current = el;
+      setArmed(el.getBoundingClientRect());
+      setHover(null);
+    };
+    const under = (e: TouchEvent) => {
+      const t = e.touches[0];
+      const el = t && document.elementFromPoint(t.clientX, t.clientY);
+      return el && !isOurs(el) ? el : null;
+    };
+    // A finger down outlines what it is on; a finger sliding arms what it ends on (no click follows a slide).
+    const touchStart = (e: TouchEvent) => {
+      const el = target ? null : under(e);
+      if (el) setHover(el.getBoundingClientRect());
+    };
+    const touchMove = (e: TouchEvent) => {
+      const el = target ? null : under(e);
+      if (el) arm(el);
     };
     const click = (e: MouseEvent) => {
       if (isOurs(e.target) || !(e.target instanceof Element)) return;
       e.preventDefault();
       e.stopPropagation();
+      const kind = (e as PointerEvent).pointerType;
+      if ((kind ? kind !== "mouse" : isTouch.current) && armedEl.current !== e.target) return arm(e.target);
+      armedEl.current = null;
+      setArmed(null);
       setTarget({ el: e.target, rect: e.target.getBoundingClientRect() });
       setHover(null);
     };
+    // The armed outline follows its element when the page scrolls.
+    const scroll = () => armedEl.current && setArmed(armedEl.current.getBoundingClientRect());
     // Escape stops commenting and leaves a popup under the overlay open.
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -120,11 +231,17 @@ export default function DevComments() {
     };
     const presses = ["pointerdown", "mousedown", "pointerup", "mouseup"] as const;
     window.addEventListener("mousemove", move, true);
+    window.addEventListener("touchstart", touchStart, { capture: true, passive: true });
+    window.addEventListener("touchmove", touchMove, { capture: true, passive: true });
+    window.addEventListener("scroll", scroll, { capture: true, passive: true });
     for (const type of presses) window.addEventListener(type, press, true);
     window.addEventListener("click", click, true);
     window.addEventListener("keydown", key, true);
     return () => {
       window.removeEventListener("mousemove", move, true);
+      window.removeEventListener("touchstart", touchStart, true);
+      window.removeEventListener("touchmove", touchMove, true);
+      window.removeEventListener("scroll", scroll, true);
       for (const type of presses) window.removeEventListener(type, press, true);
       window.removeEventListener("click", click, true);
       window.removeEventListener("keydown", key, true);
@@ -185,6 +302,21 @@ export default function DevComments() {
   return (
     <div data-dev-comments style={{ font: "13px system-ui, sans-serif", pointerEvents: "auto" }}>
       {isOn && hover && <div style={outline(hover, "#f97316")} />}
+      {isOn && !target && armed && (
+        <>
+          <div style={outline(armed, "#f97316")} />
+          <div
+            style={{
+              position: "fixed", zIndex: 99999, pointerEvents: "none", whiteSpace: "nowrap",
+              left: Math.max(EDGE, Math.min(armed.left, innerWidth - 150)),
+              top: armed.top > 30 ? armed.top - 28 : Math.min(armed.bottom + 6, innerHeight - 30),
+              padding: "3px 8px", borderRadius: 6, fontSize: 12, color: "#fff", background: "#f97316",
+            }}
+          >
+            Tap again to comment
+          </div>
+        </>
+      )}
       {target && <div style={outline(target.rect, "#2563eb")} />}
       {target && (
         <div
@@ -268,29 +400,60 @@ export default function DevComments() {
           </div>
         </div>
       )}
-      <button
-        onClick={toggle}
-        title={[
-          keys.toggle && `Comment mode (${keys.toggle})`,
-          heard && (heard.to ? `Comments reach the Claude session in ${heard.to}` : `No Claude session reads comments for ${heard.cwd}`),
-        ].filter(Boolean).join(" · ")}
+      <div
         style={{
-          position: "fixed", right: 16, bottom: 16, zIndex: 99999, padding: "8px 14px", borderRadius: 999,
-          background: isOn ? "#f97316" : "#111827", color: "#fff", boxShadow: "0 2px 10px rgba(0,0,0,.25)",
+          position: "fixed", zIndex: 99999, width: CHIP, height: CHIP,
+          ...(spot ? { left: spot.x, top: spot.y } : { right: 16, bottom: 16 }),
         }}
       >
-        {heard && !note && (
-          <span aria-hidden style={{ marginRight: 6, color: heard.to ? "#22c55e" : "#ef4444" }}>●</span>
+        <button
+          ref={chip}
+          onClick={() => {
+            if (wasDragged.current) wasDragged.current = false;
+            else toggle();
+          }}
+          aria-label={isOn ? "Stop commenting" : "Comment mode"}
+          aria-pressed={isOn}
+          title={[
+            isOn ? "Commenting: click an element · Esc to stop" : `Comment mode${keys.toggle && ` (${keys.toggle})`}`,
+            heard && (heard.to ? `Comments reach the Claude session in ${heard.to}` : `No Claude session reads comments for ${heard.cwd}`),
+            "Drag to move",
+          ].filter(Boolean).join(" · ")}
+          style={{
+            position: "relative", width: CHIP, height: CHIP, padding: 0, border: 0, borderRadius: 999,
+            display: "grid", placeItems: "center", cursor: grab.current?.isMoving ? "grabbing" : "pointer",
+            touchAction: "none", userSelect: "none", opacity: isOn || note ? 1 : 0.85,
+            background: isOn ? "#f97316" : "#111827", color: "#fff", boxShadow: "0 2px 8px rgba(0,0,0,.3)",
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          {heard && (
+            <span
+              aria-hidden
+              style={{
+                position: "absolute", top: -1, right: -1, width: 10, height: 10, borderRadius: 999,
+                background: heard.to ? "#22c55e" : "#ef4444", border: "2px solid #fff", boxSizing: "border-box",
+              }}
+            />
+          )}
+        </button>
+        {/* What the last Send did, beside the chip on the side with room, for a few seconds. */}
+        {note && (
+          <div
+            role="status"
+            style={{
+              position: "absolute", top: "50%", transform: "translateY(-50%)", whiteSpace: "nowrap",
+              ...((spot ? spot.x : innerWidth) > innerWidth / 2 ? { right: CHIP + 6 } : { left: CHIP + 6 }),
+              padding: "4px 8px", borderRadius: 6, fontSize: 12, color: "#fff", pointerEvents: "none",
+              background: note.startsWith("Not sent") ? "#b91c1c" : "#111827", boxShadow: "0 2px 8px rgba(0,0,0,.25)",
+            }}
+          >
+            {note}
+          </div>
         )}
-        {note ||
-          (isOn ? (
-            isUnheard ? "Commenting · no Claude session listening" : "Commenting · Esc to stop"
-          ) : (
-            <>
-              Comment {keys.toggle && <span style={small}>{keys.toggle}</span>}
-            </>
-          ))}
-      </button>
+      </div>
     </div>
   );
 }

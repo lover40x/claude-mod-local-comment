@@ -12,7 +12,13 @@ Two halves:
   folder, so a restart doesn't send them again. It also lists the folders it reads in `~/.claude/comment-mod/`, so
   the app knows where to write.
 - **The overlay** (in the app): a dev-only button that writes those lines. `templates/nextjs/` has it for a Next.js
-  App Router app.
+  App Router app. From overlay 0.6.0 the button is a small round chip (an icon and the status dot; the shortcut and
+  where comments go are in its tooltip), and you can drag it anywhere: it stays where you left it, per origin, kept
+  inside the window, and a drag never toggles comment mode or picks an element. Before, a wide pill fixed to the
+  bottom-right corner covered the UI being checked.
+  On touch (a phone, or the browser's device emulation), where nothing hovers, the first tap outlines an element
+  with "Tap again to comment" and a second tap on it opens the comment box; sliding a finger outlines what it ends on
+  (from 0.6.1; before, a tap picked at once with no outline).
 
 A comment either reaches a Claude session or is refused where you wrote it. It is never written somewhere no session
 reads (see [Where comments go](#where-comments-go)).
@@ -79,6 +85,18 @@ wrote the worktree's `.scratch/`, the status stayed green, and the comments neve
 A server in a folder outside every repository a session reads (a copy, not a worktree) is refused, never lost: start
 the server from the session's folder, or open Claude Code in the server's folder.
 
+## When a comment reaches Claude
+
+A comment goes into Claude's running turn, after the tool calls under way, or starts a turn when the session is idle.
+Before 0.5.3 the plugin's prompt waited for the session to be idle: on 2026-12-13 a comment sent while Claude was in
+the middle of a long task sat in the queue for over ten minutes, the dot green the whole time, and an interrupt would
+have dropped it.
+
+A comment that does not get in (the session refuses the prompt, or a hook drops it) is kept and offered again every 2
+seconds, together with any newer ones, never skipped. Until it gets in, the session stops listing that folder, so the
+route refuses new comments and the dot turns red: green means a comment sent now gets to Claude. The status under the
+prompt reads `🔴 Comment-mod · not delivering`, and its details row says why.
+
 ## Which session receives the comments
 
 One session per folder receives its comments; the others leave the file alone. The line under the prompt says which:
@@ -102,19 +120,21 @@ started with, and one from before 0.3.0 still sends every folder's comments to w
 ## Keeping the overlay current
 
 Updating the plugin never changes the overlay copied into an app. From 0.4.1 the template's
-`app/dev-comments.tsx` carries a marker line (now `Claude Browser Comment Mod overlay 0.5.0`), and the plugin compares
+`app/dev-comments.tsx` carries a marker line (now `Claude Browser Comment Mod overlay 0.6.1`), and the plugin compares
 the app's copy with its own template's. When they differ (a copy from before 0.4.1 has no marker), the status reads
-`🟡 Comment-mod v0.5.0 · overlay old`; click it, then **Update overlay**, which copies `templates/nextjs/`'s two files
-over the app's `app/dev-comments.tsx` and `app/api/dev/comments/route.ts`, and nothing else. A local edit to those
-two files is replaced, so keep app-specific changes out of them. Only a Next.js app with `app/` at the folder's root is
-checked. Change the marker with every change to either template file.
+`🟡 Comment-mod v0.6.1 · overlay old`; click it, then **Update overlay**, which copies `templates/nextjs/`'s two files
+over the app's `dev-comments.tsx` and `api/dev/comments/route.ts`, and nothing else. A local edit to those
+two files is replaced, so keep app-specific changes out of them. The app's App Router folder is checked: `app/` at the
+folder's root, else `src/app/` (from 0.5.2). Change the marker with every change to either template file.
 
 From 0.5.1 a Next.js app with **no** overlay is flagged too: when the session's folder has `next` in `package.json`
-and an `app/` folder but no `app/dev-comments.tsx`, the status reads `🟡 Comment-mod · no overlay` (an unheard dev
+and an `app/` (or, from 0.5.2, `src/app/`) folder with no `dev-comments.tsx` in it, the status reads `🟡 Comment-mod · no overlay` (an unheard dev
 server still wins with red). Before, only an existing copy was checked, so on 2026-12-03 HROS showed green while its
 pages had no Comment button at all. The details row has **Add overlay**, which asks Claude to copy the two files and
 mount `<DevComments />` in every root layout (an app can have several), then check the button shows. An app that
-should never have the overlay keeps the yellow chip; a `src/app` layout isn't checked.
+should never have the overlay keeps the yellow chip. Before 0.5.2 only `app/` was checked, so on 2026-12-10
+makeio-website, whose pages live in `src/app/`, showed green with no Comment button; `src/app/` is checked now, and
+Add overlay and Update overlay write there.
 
 An overlay from before 0.5.0 still works with this plugin (in the session's folder and its worktrees), but only the
 0.5.0 route refuses a comment no session would read and shows the dot. A 0.5.0 route needs sessions on plugin 0.5.0
